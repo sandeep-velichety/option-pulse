@@ -212,3 +212,11 @@ With neither set, the alert is only written to the logs — which is why the 202
 
 **To fix a rejected Anthropic key:** create a new key at platform.claude.com → Settings → API keys and set
 `ANTHROPIC_API_KEY` on **both** `control-plane` and `control-plane-crypto` (services do not share environment variables).
+
+## Expert signals (optional)
+
+Apply `packages/db/manual/apply_003_expert_signals.sql` in Supabase as `postgres` (safe to re-run), redeploy
+`control-plane`, then from a machine with a valid `ANTHROPIC_API_KEY` and `DATABASE_URL` (cp_user):
+`npm run signals:ingest --workspace @trading-council/control-plane -- <file.txt>` previews what would be stored;
+see the script's usage text for the flag that actually writes. Signals reach only the stock cycle's prompt, as
+unverified context, and expire automatically. The ticker must also be in `WATCH_SYMBOLS` (control-plane and execution).

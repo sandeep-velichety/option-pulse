@@ -691,22 +691,6 @@ Five bugs surfaced and fixed during the first live test of the full pipeline:
 Alpaca order ID `93db09bf-d0d3-41a2-a174-aba3bb99de98`, status `pending_new`.
 Council cost: ~$0.045 per cycle (3 Anthropic calls at `claude-sonnet-4-6`).
 
-## 6. Current status / what's next
-
-| Milestone | Status |
-|---|---|
-| M0 — Key rotation, delete old Railway deployment | **Not yet done** — do this before anything touches real capital |
-| M1 — Foundations | **Done** |
-| M2 — Audit spine & safety primitives | Not started |
-| M3 — Deterministic core (sizer, risk gate) | **Done** |
-| M4 — Execution service | **Done** |
-| M5 — Control plane (specialist, council, scheduler) | **Done** |
-| M5+ — Crypto trading | **Done** — BTC/USD and ETH/USD, 24/7, first live paper order placed |
-| M6 — Observability & go-live | Not started |
-
-All three Railway services deployed. End-to-end pipeline verified: council fires → intent written
-→ execution claims → Alpaca order submitted. Crypto runs every 2 hours; stocks at 9:30–10:30 AM ET.
-
 **2026-10-12 — Phase 2: Observability, Macro/News, Ops Dashboard, Post-Mortems.**
 
 **F — Observability/Alerting:**
@@ -732,4 +716,475 @@ All three Railway services deployed. End-to-end pipeline verified: council fires
 - Last 5 post-mortems per asset class fed into Allocator prompt as "Recent Trade Post-Mortems" — council learns from history.
 - **Action required:** run migration 002 SQL in Supabase SQL Editor before execution deploys.
 
-Open: M0 key rotation, Kalshi prediction markets (Tier 2), TimesFM forecaster sidecar (Tier 2).
+### 2026-11-27 — Expert-signal feed (stock options predictions from a Discord channel)
+
+**Decision.** The user follows a Discord channel where experts post stock-options predictions and cannot add a bot to it. We ingest those predictions as *unverified context* for the council, never as orders.
+- **Manual path first.** `npm run signals:ingest` (control-plane) takes text the user pastes/copies from the channel, and a Claude extractor turns it into structured rows in `expert_signals` (migration 003, `packages/db/manual/apply_003_expert_signals.sql`; apply as `postgres` in Supabase, there is no `pgmigrations` table).
+- **Safety.** Structured fields only; every signal needs a verbatim `source_excerpt` that really occurs in the pasted text (grounding); instruction-like text is dropped (`looksLikeInstruction`); already-expired options are dropped at ingest; signals expire (`expires_at`); dedupe by `raw_hash`. The Allocator and Adversary see them in an "unverified expert signals" block and are told they are not evidence on their own. The sizer and risk gate are unchanged, so a signal can never size or force a trade.
+- **Not done / rejected.** No selfbot or automation of the user's own Discord account (violates Discord ToS, risks the account). A Chrome extension that reads the open Discord tab and sends user-triggered batches is feasible but is a ToS grey area; if built, the public-facing endpoint must hold no Anthropic/Alpaca credential and write only an INSERT-only inbox table, with control-plane doing the extraction. Deferred until the manual path is validated.
+- **Status.** Extractor pipeline unit-tested with a stubbed model; not yet exercised against a live model (local Anthropic key was stale). Options are mapped to the underlying stock only; the bot trades shares, not options.
+- **Action required:** apply migration 003 SQL; redeploy control-plane; add expert tickers to `WATCH_SYMBOLS` on control-plane and execution if they are not already watched.
+
+### 2026-11-27 (cont'd) — Autonomous Discord capture: inbox service, expert roster, entry/exit signals
+
+**Scope change.** The manual paste path (entry above) is superseded as the *goal*, not deleted: the user wants a
+fully autonomous feed from a private Discord channel with per-trader sub-channels, running on a Mac mini they own.
+Cadence was redefined during the session: crypto every **1 hour** 24/7 (was 2h); stock cycles fire **on new expert
+signals** rather than on a clock (the 9:30-10:30 window cron goes away); and positions we actually hold are checked
+every **1 minute** for exit signals, because options posts move fast. Only **designated expert authors** are
+followed — replies and chatter from other channel members are ignored.
+
+**Why signal-driven instead of every 5 minutes.** The user first asked for a 5-minute all-day council. Two facts
+killed it: at ~$0.045/cycle that is ~78 stock cycles/day against a `DAILY_SPEND_CAP_USD` of 4 (shared by both crons),
+so the council would halt mid-afternoon every day; and snapshot technicals are computed from **210 daily bars**, so
+9:35 and 9:40 are byte-identical evidence — 78 cycles would re-decide the same inputs. Firing on signal arrival makes
+the *signal* the new evidence, which removes the need for intraday bars entirely. Estimated cost ~$2/day
+(~20 signals + 24 crypto cycles). Cap to be raised 4 -> 8.
+
+**Transport decision: Chrome extension on an always-on Mac mini.** No bot can be added to the channel and the
+provider offers no webhook. A selfbot remains rejected (ToS, account termination). The extension hooks `window.fetch`
+in the page's MAIN world and reads the responses Discord's own client already fetches — **zero extra API calls** — then
+rotates sub-channels to make the client request each one. Capture is passive; the rotation is client automation, which
+is the ToS exposure the user accepted explicitly. "Fully autonomous" is honest only because of the Mac mini: the
+extension runs where Chrome runs.
+
+**Built this session (code complete, tested, NOT yet deployed or run against a live model):**
+- **Migration 004** (`packages/db/migrations/004_signal_inbox.js`): `signal_inbox` landing table keyed by Discord
+  snowflake (dedupe at the door); new `inbox_role` with **INSERT and no SELECT**, so a leaked capture secret can write
+  messages but cannot read the room — or anything else — back out. `expert_roster` (channel_id, author) decides who
+  counts as an expert, with a deliberate fallback: a channel with no roster rows accepts all authors so capture works
+  on day one, and gains a strict allowlist the moment one row exists. `expert_signals` gains `channel_id`,
+  `channel_name`, `source_message_id` and `kind`, plus a partial index for exit lookups. The `expert_signals` ALTERs
+  are guarded because migration 003 may still be unapplied.
+- **`services/signal-inbox`** — the only public-facing writer in the system. Credential guard at the top of
+  `index.ts` in the established pattern; HMAC-SHA256 over the raw body with a constant-time compare; fixed-window rate
+  limit; batch cap 500; snowflake validation; control-character stripping; `ON CONFLICT DO NOTHING` with no
+  `RETURNING` (which would require a SELECT privilege the role deliberately lacks). 17 tests, including one asserting
+  that instruction-like text is stored **verbatim** rather than silently rewritten — filtering injection is the
+  extractor's job, and the inbox must stay a dumb pipe.
+- **`services/control-plane/src/inbox.ts`** — pure helpers, 18 tests. `filterToExperts` (case/punctuation-tolerant
+  author matching; an inactive roster row is a removal, not an absence). `renderInboxBlock` keeps message bodies
+  verbatim so `source_excerpt` grounding still matches, and takes a separate `context` list so a non-expert message
+  can serve as a reply parent without itself being extractable — an expert's "adding here" is unextractable without
+  the message it answers. `attributeSignals` matches each extracted signal back to the row its excerpt came from, so
+  channel, author and timestamp come from the **captured data, not the model's guess**; the model cannot misattribute
+  a call to the wrong trader.
+- **Entry/exit classification**: `kind` (`entry`/`exit`/`trim`/`update`) added to the signal schema (defaulting to
+  `entry`, so stored rows and older model output stay valid), the extractor's system prompt and its tool schema. The
+  prompt distinguishes an action happening now from a trader *reporting* a past win, and keeps `view` as the original
+  thesis direction on an exit (closing long calls stays bullish/call, kind exit).
+
+**Exit authority — decided conservatively, not asked.** An expert's exit post does **not** sell. If it did, anyone
+who can post in that room, or anyone who obtains the capture secret, could force liquidation of our positions. An
+exit signal is evidence into an exit decision that the existing code gate approves, the same pattern entries follow.
+`evaluateExit` and `journal.writeExitIntent` are already asset-class agnostic, so the stock path can reuse them;
+only `runCryptoExits` is crypto-specific.
+
+**Known gap found while building, not yet fixed:** `writeSnapshot()` takes its symbol list **only** from
+`WATCH_SYMBOLS`, so a signal for any other ticker has no market data and cannot be evaluated. For "follow all the
+group's trades" to mean anything, the signal table has to become the watchlist (union of `WATCH_SYMBOLS` and tickers
+with live signals, capped). Until that lands, only pre-watched tickers are actionable.
+
+**Also unfixed:** stock positions are opened as **bracket** orders, so Alpaca already holds a stop and target. An
+early exit therefore has to cancel the bracket legs before selling; `order-submitter.ts` has no such path today.
+
+### 2026-12-05 — Measurement-first rebuild: the council stops picking trades
+
+**The trigger.** "OptionPulse is not doing any trades." Diagnosed from code without production
+access: **crypto is permanently deadlocked.** `exits.ts:102` reads `CRYPTO_EXIT_DRY_RUN !== 'false'`,
+so exits only log unless the flag is literally `'false'`; BTC and ETH are held; and `gate.ts:88`
+(`no_open_position`) rejects any ticker already held. Positions can never be sold, so they never
+leave `positions_snapshot`, so every new BTC/ETH decision is gate-rejected forever. With
+`WATCH_CRYPTO_SYMBOLS` limited to those two names, 100% of the crypto sleeve is frozen. This has
+been an open item since 2026-11-13. **Fix is one env var on `control-plane-crypto`.**
+
+**The deeper finding — `kelly.ts:57`.** `edge = (est_edge_bps / 10_000) * adjustedConviction`.
+Both operands come straight off the LLM's recommendation, so position size is quarter-Kelly of a
+number the model invented. Kelly is optimal *given a true edge*; fed a fabricated one it is
+arbitrary with a credible derivation on top. This, not the council sequence, is the architectural
+defect — and it explains why the system has run for months with nobody able to state an edge.
+
+**Deep research commissioned** (4 parallel researchers; full report at
+`reports/Intraday trading bot design evidence.md`, notes under `research_notes/`). The user asked
+to rebuild on TradingAgents (tauricresearch) and day-trader-skill (Jakeschincariol). Both were
+read in full first. Findings that decided the design:
+
+- **Neither repo is an autonomous trading bot.** TradingAgents' README: *"TradingAgents researches
+  and answers; it does not place trades"* — no execution, no sizing, no risk limits, no test script.
+  day-trader-skill's own `trader-broker/SKILL.md`: *"Never places orders from a scheduled or
+  background task: nobody is there to say yes."* One commit, Oct 2026.
+- **ORB edge: unproven.** The authors' own unfiltered 5-min result is Sharpe 0.48 / 3.2% IRR /
+  41.4% hit rate against the S&P's 0.78. The 1,637% headline needs a relative-volume filter, top-20
+  concentration and 4x leverage. Parameter sensitivity is a cliff, not a slope (Sharpe 2.81 / 1.43 /
+  0.21 / 0.40 at 5/15/30/60-min), non-monotonic and unexplained by the authors. Zero slippage
+  modelled; independent QQQ replication breaks even at ~2.2c/share against a ~1c spread. 2022 alone
+  is 76% of filtered PnL. Two pre-registered studies: **0 of 225 cells** cleared a post-cost bar.
+  Buy-and-hold beat ORB on SPY/QQQ/IWM/AAPL/MSFT, Mar 2024-Sep 2026. One author group, no peer review.
+- **Multi-agent LLM edge: refuted, not merely unproven.** TradingAgents = 3 months, 3 reported
+  tickers of 5 named, no costs, Sharpe 8.21 the authors admit is out of range, and **no
+  single-agent baseline** — so it contains zero evidence the debate layer contributes anything.
+  Independent reproduction: Sharpe 0.43 gross -> 0.22 net, terminal value *below* buy-and-hold.
+  FINSABER (KDD 2026, the only refereed-track evaluation) reverses FinMem (NFLX Sharpe 2.017 ->
+  -0.478), all p > 0.34. A look-ahead-free benchmark found no alpha, median 78% of return from
+  factor exposure, and **identical returns with news headlines removed**.
+- **This system's council is the worst-supported MAD configuration.** Homogeneous unguided debate
+  pushed accuracy *below* single-agent baseline at ~3.1x tokens while consensus hit 90.1%; debate is
+  a martingale in expectation. The interventions with evidence behind them are *heterogeneous base
+  models* and *non-overlapping data slices* — not different personas over the same context, which is
+  exactly what Allocator/Adversary are.
+- **Conviction is unusable as a size multiplier.** Cross-model rank correlation 0.52 on identical
+  text with 34% shared variance; same-model different-seed trading runs 5.2pp apart in terminal
+  return; no study anywhere measures LLM *trading* conviction against realized outcomes.
+- **The one T1 peer-reviewed positive result** (Lopez-Lira & Tang, *JFE* 184, 2026) supports LLMs as
+  a **text-to-signal feature layer only**. That is exactly what the Discord extractor does — so the
+  feature built over the last two sessions is the best-supported LLM use in the system, and the
+  council, running for months, is the least.
+
+**Hard constraints established as facts.**
+- **The $25,000 PDT minimum is gone.** Rule 4210(f)(8)(B) now reads "Reserved"; SR-FINRA-2025-017 ->
+  SEC Release 34-105226 (2026-04-14) -> Regulatory Notice 26-10, **effective 2026-06-04**, broker
+  phase-in to 2027-10-20. Unlimited day trades at any account size. Replaced by a continuous
+  intraday-margin-deficit test: de minimis safe harbour = lesser of 5% equity or $1,000 (encode as a
+  hard guardrail); 90-day freeze after the 5th business day *plus* a "practice" of late satisfaction;
+  **Alpaca cures at 2 business days**, not FINRA's 15. 0DTE is now inside the perimeter, and
+  exercise/assignment/expiry are deficit-creating events — **a bot can breach with no order placed.**
+- **Alpaca data: the tradeoff is fidelity vs 15 minutes, not fidelity vs $99.** Free tier is
+  IEX-only for real-time but gives **full consolidated SIP bars back to 2016** with a 15-minute `end`
+  embargo. IEX is 4.3% of consolidated volume (5.3% intraday); because a bar's high/low are extreme
+  order statistics, an IEX-derived range is systematically **narrower than truth on both sides** ->
+  premature triggers and stops set too tight. Free SIP is entirely sufficient for backtesting and
+  scoring, which need no real-time data.
+- **Alpaca options: the bracket pattern does not transfer.** Options support only
+  market/limit/stop/stop_limit, with stop/stop_limit **single-leg only**; bracket/OCO/OTO/trailing
+  are absent from the supported list. A multi-leg spread has **no native protective stop** — exits
+  must be owned in application code. Paper gets Level 3 by default; live needs approval. Free options
+  quotes are *"derivatives of OPRA data"*, not real quotes; history starts Feb 2024; open interest
+  undocumented. Auto-exercise at >=$0.01 ITM, assignments **not pushed over WebSocket**, and paper
+  non-trade activities sync next day — so a paper-validated assignment handler behaves differently live.
+
+**Decision: measurement-first, signal-driven, council out of the decision path.** The user's
+direction: rely on the Discord signals to generate trades, paper-trade them, evaluate performance,
+and diagnose failures. Architecture agreed:
+
+- Signals generate trades; the **deterministic risk gate stays** (safety, not judgement); the
+  **council is removed from the decision path** so performance is attributable to the signal alone.
+  Re-added later as an A/B, which incidentally runs the net-of-cost with/without-debate experiment
+  that nobody in the literature has published.
+- `est_edge_bps` and `conviction` leave the sizing path. Flat small notional until edge is measured.
+- Options are not traded until an app-level exit engine exists.
+
+**Built this session (tested, not deployed):**
+- `packages/db/manual/apply_004_signal_inbox.sql` — generated from the migration; 004 was previously
+  unappliable.
+- **Migration 005 — `signal_outcomes` + `trader_scoreboard` view.** Three deliberate choices:
+  **every** signal gets a row including untraded ones (a table of only our trades is
+  survivorship-biased — a trader whose calls the gate always rejects would never get measured);
+  **two P&L columns** (paper and costed, judge on costed, the gap is itself a finding); **two
+  benchmarks** per row (buy-and-hold and a random-direction placebo, because a trade making 1.5%
+  while the stock rose 2% has negative edge). The view returns raw counts, never a verdict — a SQL
+  view printing a bare hit rate would get acted on after eight lucky trades.
+- **`packages/eval`** (47 tests), pure arithmetic, no broker/model/DB:
+  - `costs.ts` — slippage charged against us on both legs, >=2x half-spread with a 2bp floor;
+    `buyHoldBenchmark`, `placeboBenchmark` (injected coin flip, so it stays deterministic).
+    A test asserts the model can turn a paper winner into a costed loser.
+  - `verdict.ts` — **the function that refuses.** No verdict below 30 settled trades; Wilson
+    intervals (not normal — it returns bounds outside [0,1] exactly where this is used);
+    `possible_edge` requires beating **both** a coin flip and buy-and-hold; `tradesNeededFor`
+    reproduces the ~1,100-trade figure for a 0.13R edge. An inconclusive result is worded as
+    *"ignorance, not a proven absence of edge."*
+  - `diagnose.ts` — failure classes chosen so each implies a **different fix**. Mechanical causes
+    are checked first so our own defects are never charged to a trader, and
+    `countsAgainstTrader()` returns true for **`signal_wrong` only**. `translation_failure` is the
+    load-bearing one: the experts trade options and this system trades shares, so a straddle or a
+    protective put can lose money while the trader was entirely right.
+
+**Not done:** the outcome writer (fills -> `signal_outcomes`), the inbox processor, the cadence
+rewrite, dynamic watchlist, stock exit path, `render.yaml` + Dockerfile for `signal-inbox`, the
+Chrome extension. Migrations 002-005 all still unapplied. Nothing deployed. Still no commit since
+0e77542 (2026-11-19).
+
+**Three cheap measurements worth running before any strategy commitment:** diff `feed=iex` against
+`feed=sip` 09:30-09:35 highs/lows over a few hundred symbol-days (both free — closes the only
+undocumented data constraint); submit a bracket-class option order to paper and record the rejection
+(turns an argument-from-silence into a fact); read the live account response for
+`pattern_day_trader`/`daytrade_count` (Alpaca's paper docs still carry a stale $25k bullet).
+
+### 2026-12-05 (cont'd) — Stock risk strategy: +30% / -20% with a cost-averaging escape
+
+**Request.** "+30% profit sell. -20% loss sell if we expect no bounce. At -20% look for cost-averaging
+loss recovery. If we think it might still go down, sell at -20%." Then clarified: average down so the
+loss percentage shrinks, and exit either recouped or at some profit.
+
+**Finding: this already existed.** `packages/sizer/src/averaging.ts` (`managePosition`, built 2026-11-14
+for crypto) is not asset-class coupled in code — only its doc comment said crypto. It is pure over
+`(entryPrice, lastPrice, qty, navUsd, haltLevel, adds, lastAddPrice, ...)`, so re-pointing it at stocks
+was config plus one behavioural change, not a rewrite.
+
+**The conflict in the spec, and how it was resolved.** A single price cannot be both an add trigger and
+an exit trigger, so -20% is a *decision point* with a branch. Crucially the branch does NOT predict a
+bounce — it reads four falsifiable conditions already in the module: is the sell-off still accelerating
+today, is volume showing distribution, has the price stopped making new lows, is break-even within reach
+after averaging. Preferred over asking a model "will it bounce", which is exactly the prediction the
+2026-12-05 research found nothing does reliably.
+
+**Behavioural change: blockers are now two kinds.** Previously any blocker meant HOLD. A blanket
+"declined -> sell" would have been wrong, because the blockers mix two unrelated things:
+- **bearish evidence** (about the stock: new lows, accelerating drop, distribution volume, break-even out
+  of reach) -> at the decision point this now EXITS with the new reason `no_recovery_expected`
+- **capacity limits** (about us: ladder exhausted, circuit breaker, portfolio drawdown, daily loss limit,
+  position cap, no NAV) -> still HOLD; "we cannot afford to average" is a fact about us, not evidence
+  about the stock, and force-selling into our own circuit breaker would be perverse.
+Gated by `exitOnBearishBlockAtLossFraction`, which is **null in `DEFAULT_MANAGE_CONFIG`** — crypto
+behaviour is unchanged and all 82 pre-existing sizer tests still pass.
+
+**`STOCK_MANAGE_CONFIG`** (new named preset, crypto defaults untouched): take profit 0.30 (clamped so the
+intent's own target cannot widen it), addStep 0.20, **maxAdds 1** (a -20% rung is already wide; two would
+put the average beyond any plausible rebound), decision point 0.20, hard stop 0.35 *below* the decision
+point so the ladder has a floor no judgement can argue past, finalStop 0.25, maxLossNav 0.02,
+maxReboundToBreakeven 0.16 (0.12 would reject the add almost every time at a -20% rung, so the branch
+would never fire).
+
+**Two bugs/interactions found while testing, both real:**
+1. **Float comparison would have silently disabled the whole branch.** `80/100 - 1` is
+   `-0.19999999999999996`, which is NOT `<= -0.20`, so a position sitting exactly on the threshold never
+   fired. Fixed with a 1e-9 epsilon, matching the risk gate's existing 1-cent float tolerance.
+2. **A position opened AT the 5% NAV cap can never be cost-averaged** — the add breaches
+   `maxPositionNavFraction`, so the -20% branch collapses to exit-or-hold. For averaging to be available
+   at all, core positions must open *below* the cap (~2-3%). **Open decision: this changes opening size on
+   every trade and was not made unilaterally.**
+
+**Cost model earned its keep immediately.** `recoveryProfitFraction` was 0.005 — after an add the position
+exited as soon as it was 0.5% above the lowered average. A round trip on a wide-spread stock costs ~80bp
+all-in, so that "profit" exit **nets a loss**. Raised to 0.02 for stocks, with a test asserting a +0.5%
+bounce is not taken. `lossReductionFraction` 0.03 and `stallDays` 7: after an add at -20% the stalled exit
+lands near -11% against the original entry, roughly halving the loss, which is the stated goal.
+
+**Consequence worth knowing:** after an add, `recovery` (+2%) fires long before `take_profit` (+30%), so an
+averaged position gives up its upside. Deliberate — averaging is an escape, not a profit play — and
+adjustable by one number.
+
+**Status: pure logic, no caller.** `runCryptoExits` remains the only thing that invokes `managePosition`,
+and it is crypto-only and dry-run. **None of this is live.** 20 new tests; 222 passing across the monorepo;
+typecheck clean.
+
+### 2026-12-05 (cont'd) — Position cap raised 5% -> 10%, and the limit stops being a magic number
+
+**Instruction.** "No trade has sizing more than 10 percent."
+
+**What was wrong before the change.** The 5% cap existed as a bare `0.05` in FOUR places —
+`kelly.ts` (`CORE_NAV_CAP`), `gate.ts` (`hardCap`), `gate.ts` again (asymmetric `aggregateCap`) and
+`averaging.ts` (`maxPositionNavFraction`) — and the agreement between them was recorded only in a code
+comment: *"matches the 5% gate cap"*. A comment enforces nothing. Had one been edited alone, the sizer
+would have produced positions the gate rejects, or the gate would have waved through sizes the sizer
+never intended — the same class of silent config drift that caused four separate outages in November.
+
+**New `packages/sizer/src/limits.ts`** is now the single source of truth, imported by all three modules:
+- `MAX_POSITION_NAV_FRACTION` = **0.10** (was 0.05)
+- `ASYM_PER_POSITION_NAV_FRACTION` = 0.01 — **unchanged**; a longshot is flat-sized because an LLM's
+  confidence on a longshot is mostly noise, and 1% is far below the 10% ceiling the instruction set
+- `ASYM_AGGREGATE_NAV_FRACTION` = 0.05 — **unchanged**; this is a portfolio budget across all
+  asymmetric positions, not a trade size, so "no trade more than 10 percent" does not reach it
+- `KELLY_FRACTION` = 0.25
+
+**Two consequences, both deliberate.** Maximum single-name exposure doubles — on $100k NAV that is
+$10k in one stock. And cost-averaging becomes possible for the first time: at a 5% cap a position
+opened at the cap could never add, so the -20% averaging branch collapsed to exit-or-hold. This
+resolves the open question flagged twice earlier today about opening size; core positions no longer
+need to be opened below the cap to leave room for a tranche.
+
+**Tests.** Five tests failed on the change, all correctly — they pinned the old value. Rewritten to
+assert against the constant, so they now document the invariant ("the cap is enforced") rather than
+the number, and a limit change does not require editing them. One deliberate exception: a new
+**CANARY test pins `MAX_POSITION_NAV_FRACTION` to 0.1** so a hard risk limit can never change
+silently; if it fails, the limit was edited and that should be confirmed, not accommodated. The
+averaging cap test now derives its over-cap position from the constant rather than a literal $5,500,
+which had become vacuous at the higher limit. 223 passing across the monorepo, typecheck clean.
+
+### 2026-12-13 — `packages/regime`: macro and geopolitical regime scoring (UNVALIDATED)
+
+**Request.** Two macro strategies: (1) track what the US is doing in bonds and test whether it leads
+equity sentiment the next day; (2) wars, geopolitical conflict and natural disasters -> which
+industries move, up or down. Both as backtested strategies rather than prompts.
+
+**Key decision: do not build a news scanner for the geopolitical side.** The Federal Reserve already
+built one, peer-reviewed it in the *American Economic Review* (Caldara & Iacoviello 2022, AER 112(4))
+and publishes it free: the **GPR index**, daily from 1985 and monthly from 1900, updated weekly, with
+an AI-built variant covering 1960-2026. Five reasons it beats a custom LLM scanner here: it is
+validated; ~10,000 daily observations make it actually testable; it costs nothing in tokens; it is
+maintained with dated vintages so point-in-time values can be reconstructed; and above all **it is a
+number**, so it cannot be contaminated by model memorisation the way scoring historical news text is
+(measured penalty: 59.2% directional accuracy pre-cutoff vs 53.3% post-cutoff). The Fed has also
+already published the industry-mapping work ("Measuring Geopolitical Risk Exposure Across Industries:
+A Firm-Centered Approach", FEDS Note, Aug 2025).
+
+**Key decision: continuous regime variable, not an event detector.** "War breaks out -> buy defence"
+cannot be validated: perhaps 10-20 major shocks since 1985 against the ~1,100 observations needed to
+separate a small edge from zero, and the events are not homogeneous (9/11, the Gulf War,
+Russia-Ukraine and COVID share a label and little else). Treating GPR as continuous converts 20
+events into ~10,000 daily observations, which is the whole difference between testable and not.
+
+**Key decision: a regime score is a SIZE MULTIPLIER, never a trade.** Neither strategy picks an
+instrument. Both emit a score in [-1,+1] and a multiplier in [0,1] that scales whatever a stock
+strategy already proposed. Macro signals are weak stock-pickers and tolerable regime filters, and
+confining them to a multiplier is what stops a 40-year-old correlation becoming a stock tip. It also
+means they compose with the setups rather than competing for capital.
+
+**Built: `packages/regime`** (44 tests), pure functions, no I/O:
+- `score.ts` — shared primitives and the two rules the module exists to enforce. **Missing data is
+  not a signal**: every input is nullable, every score reports which inputs were usable, and fewer
+  than `MIN_INPUTS` (2) returns `unavailable` with multiplier 0.5 — deliberately NOT 1.0, because
+  *unknown is not the same as calm*. This is the `vix=0` lesson encoded: an unset FRED key once made
+  snapshots carry `vix: 0`, the Adversary read it as corrupted macro data, and it vetoed nearly every
+  trade for a fortnight. Percentile-based rather than absolute thresholds, because no series here has
+  a meaningful absolute level and a threshold calibrated on the 1990s is useless in the 2020s.
+  Tests pin that a missing input neither drags the score toward zero nor counts as neutral.
+- `macro.ts` — `macro-regime-v1`. Legs: credit spread (weight 3, the fastest honest risk gauge —
+  credit reprices default risk before equities), VIX (2, mean-reverts hard so weighted below credit),
+  term spread (2, slow — inversions lead downturns by quarters not days), TLT 20-day momentum (1,
+  flight to safety; the leg most likely redundant with the term spread, and the backtest should drop
+  it if it adds nothing). Series are all free FRED: `T10Y2Y`, `T10Y3M`, `BAMLH0A0HYM2`, `VIXCLS`.
+  Every sign convention is pinned by its own test, because a reversed sign would invert the strategy
+  and still look plausible.
+- `geopolitical.ts` — `geopolitical-regime-v1`. GPR level percentile, 5-day escalation, and the
+  **threats-vs-acts** split, which is the genuinely interesting part: the sub-indices are published
+  separately, so the oldest piece of folklore in this area ("sell the rumour, buy the news", markets
+  bottoming AT the invasion) becomes a testable hypothesis — if real, threats and acts carry opposite
+  signs. A sector tilt is expressed ONLY when the regime is `risk_off`, since the entire claim is
+  about behaviour under stress and asserting a tilt in calm would be inventing signal.
+
+**Pre-registration is structural, not aspirational.** All thresholds and weights, and the
+`GEO_SECTOR_MAP`, are fixed in code with comments stating they were set BEFORE any P&L was computed
+and must not be tuned post-hoc. The sector map in particular is the most over-fittable object in the
+package — every pairing is intuitive, which is why it is declared as data and counted as ONE variant;
+a second map is two variants and doubles the deflated-Sharpe penalty. This is the most
+narrative-prone strategy class in finance ("defence stocks rise in wartime" is among the most
+back-fitted claims in markets), so the discipline matters more here than anywhere.
+
+**Two bugs found and fixed during the build.** A `LOOKBACK` constant collided between the two modules
+in the barrel export (TS2308) — renamed to `MACRO_LOOKBACK`/`GEO_LOOKBACK` rather than masked with an
+explicit re-export, which would have left an ambiguous name. And BSD `sed` on macOS does not support
+`\b` word boundaries, so the first rename attempt silently did nothing and left dangling references;
+redone in Python.
+
+**STATUS: UNVALIDATED, and the package says so in three places.** These functions produce a number;
+that the number predicts anything is an open question for the backtest harness, which does not exist
+yet. Nothing is wired to the council, the scheduler or the sizer. 267 tests passing across the
+monorepo, typecheck clean.
+
+**Next, and the honest dependency:** both regimes are cheap to test (free numeric series, decades of
+history, no key, no LLM, no credits) but **neither can be tested until the backtest harness exists**.
+That, plus a free FRED key, is what stands between this code and an answer.
+
+### 2026-12-13 (cont'd) — Morning brief: `packages/brief` + migration 006
+
+**Request.** A dashboard overview every morning at 08:00: how the market might behave, plus what
+happened in the world.
+
+**Finding: Alpaca already serves news on the credentials we hold.** `NewsApi.news()` in the installed
+SDK returns headline, summary, content, source, author, `symbols[]`, timestamps and URL, filterable by
+symbol and date range. That closes the stock-news gap for a first version without Tauric, without a new
+vendor and without a new key. (Tier availability unverified — the local keys are stale.)
+
+**Architectural constraint that shaped this: ops-web cannot build the brief.** It holds `ops_role`
+(SELECT only) and its credential guard throws if an Anthropic key is present, by design, because it is
+the one public-facing surface. So generation lives in control-plane, which takes no inbound traffic,
+and ops-web renders a stored row.
+
+**Decision: the brief describes conditions and exposures. It does not forecast.** "How the market might
+behave" as a prediction is the single thing models are measurably worst at — verbalised confidence is
+systematically overconfident, cross-model rank correlation on identical financial text is ~0.52, and
+same-model different-seed runs end 5.2pp apart in terminal return. A brief saying "stocks should rise
+today" invents information; one saying "credit spreads sit in their 85th percentile, the regime reads
+risk-off, and NVDA is 18% below average cost, near the -20% decision point" reports it. Every number is
+computed in code; a model may phrase the facts but selects none of them, and `narrativeInstruction`
+forbids forecast language, inventing numbers, softening warnings, and reading an unavailable regime as
+calm. Four tests pin those prohibitions, and one asserts the exposure text contains no forecast phrasing.
+
+**Decision: combine the two regime multipliers by MINIMUM, not average.** They are independent risk
+signals; averaging would let a calm bond market talk over an escalating conflict, which is backwards for
+a risk control. The asymmetry is deliberate — a risk filter should be easy to trip and hard to satisfy.
+
+**Built: `packages/brief`** (31 tests), pure, no I/O:
+- `summariseMarket` — held names first regardless of move size, then by absolute move; drops unpriced
+  or zero-reference symbols rather than emitting Infinity.
+- `rankHeadlines` — held positions, then watchlist, then broad market, recency breaking ties. News about
+  something we own is the only news that can cost money today; a brief leading with world events we have
+  no exposure to is a newspaper, not an operational document. Each item records which symbols matched.
+- `describeExposures` — facts about the portfolio as it stands: concentration, positions approaching the
+  -20% decision point or the +30% take-profit, overnight news on held names.
+- `composeBrief` — assembles the above and, importantly, populates `warnings`. A brief assembled without
+  a macro regime, or with no news, is materially weaker, and saying so is the difference between an
+  honest document and one that looks complete because the missing parts left no hole. The macro warning
+  names the likely cause (`FRED_API_KEY`).
+
+**Migration 006 — `morning_briefs`**, one row per trading day. Stored rather than computed on view for
+three reasons: ops-web cannot generate it (above); a brief is evidence, recording what was knowable at
+08:00 so a decision can be audited against the information that actually existed rather than against
+what the feeds say later — a recomputed brief silently rewrites history; and refreshing the dashboard
+should not re-run regime maths or spend tokens. `narrative` is nullable: the brief stays valid and
+renderable if generation is skipped or fails, since every fact lives in its own column.
+
+**Not done:** the 08:00 ET cron that gathers data and writes the row, the narrative generation call, and
+the ops-web `/brief` route. The remaining work is wiring; the logic and the schema are complete and
+tested. 298 tests passing across the monorepo, typecheck clean.
+
+## 6. Current status / what's next
+
+*Status table last reconciled against §5 on 2026-11-27.*
+
+**Platform:** Render (Blueprint `render.yaml`), moved from Railway on 2026-11-08 after Railway's
+October 2026 breach. Four services: `control-plane` (cron, stocks, 9:30–10:30 ET), `control-plane-crypto`
+(cron, `0 */2 * * *`), `execution` (worker), `ops-web` (web, Basic auth, SELECT-only role).
+Database: Supabase Pro, Supavisor session-mode pooling.
+
+| Milestone | Status |
+|---|---|
+| M0 — Rotate every secret ever stored in Railway, delete the Railway project | **Not done** — the longest-standing open item; required before real capital, and overdue since the 2026-10-21 breach disclosure |
+| M1 — Foundations | **Done** |
+| M2 — Audit spine & safety primitives | **Not started** |
+| M3 — Deterministic core (Kelly sizer, risk gate) | **Done** — 82 tests in `packages/sizer` |
+| M4 — Execution service | **Done** — claim loop, bracket/market orders, trade stream, fills, EOD reconciliation |
+| M5 — Control plane (specialist, council, scheduler) | **Done** — with cycle logging (`log.ts`), preflight env checks, Anthropic key probe per run |
+| M5+ — Crypto trading | **DEADLOCKED** — `CRYPTO_EXIT_DRY_RUN` defaults true so exits never sell; held BTC/ETH then fail `no_open_position` forever. The whole sleeve is frozen. One env var fixes it |
+| M5+ — Stock trading | **Code done, not yet confirmed working end to end.** The first three stock decisions (11-17/18/19) were all approved and all failed at Alpaca; the fractional-share and cent-rounding fixes landed 11-19 but no successful stock fill has been observed since |
+| Phase 2 — Alerting (`packages/alerts`) | **Done** — Resend email + `ALERT_WEBHOOK_URL`, `sendAlertOnce`; triggers on order failure, NAV drawdown ≥5%/≥10%, EOD P&L, spend cap, Anthropic 401/403, Alpaca auth errors |
+| Phase 2 — Macro/news context | **Done in code** — Fear & Greed + CryptoPanic headlines; FRED VIX path present but keyless (see open items) |
+| Phase 2 — ops-web dashboard + `/decisions` | **Done** — NAV, positions, every council run incl. abstains with full reasoning |
+| Phase 2 — Post-mortems | **Code done, inert** — migration 002 was never applied as of 2026-11-13 |
+| Crypto exits & cost-averaging | **Code done, dry-run** — `CRYPTO_EXIT_DRY_RUN` / `CRYPTO_AVERAGING_DRY_RUN` default `true`; nothing exits until deliberately flipped |
+| Expert-signal feed (manual paste) | **Built, uncommitted, unproven** — 26 tests against a stubbed model, never run against a live one; migration 003 not applied |
+| Morning brief (`packages/brief` + migration 006) | **Logic + schema complete, tested (31 tests), unwired** — no 08:00 cron, no narrative call, no `/brief` route. Alpaca's own news API closes the stock-news gap on existing credentials |
+| Regime scoring (`packages/regime`) | **Code complete, tested (44 tests), UNVALIDATED and unwired** — `macro-regime-v1` (bonds/credit/VIX) and `geopolitical-regime-v1` (Fed GPR index). Emit size multipliers, not trades. No backtest harness yet, so no evidence either way |
+| Stock risk strategy (+30% / -20% + averaging escape) | **Code complete, tested (20 new tests), NO CALLER** — `STOCK_MANAGE_CONFIG` + `no_recovery_expected` branch in `packages/sizer`; nothing invokes it for stocks yet |
+| Evaluation layer (`packages/eval` + migration 005) | **Code complete, tested (47 tests), unapplied** — cost model, refusing-verdict scorer, failure taxonomy, `signal_outcomes` ledger |
+| Expert-signal feed (autonomous capture) | **Partially built** — migration 004, `signal-inbox` service and control-plane inbox helpers are code-complete and tested (35 new tests); the inbox processor, cadence rewrite, dynamic watchlist, stock exit path and the Chrome extension itself are **not written**. Nothing deployed |
+| Tier 2 — TimesFM forecaster | **Sidecar + wiring exist, disabled** — `services/forecaster` (Python), `fm_forecast` plumbed through contracts and prompts; off unless `FORECASTER_URL` is set |
+| Tier 2 — Kalshi prediction markets | **Not started** |
+| M6 — Observability & go-live | **Not started.** The 30-day unattended clock has not begun |
+
+**Open items, in the order they block progress.** Items 2–6 are "last known from the entry that
+raised them" — they are environment/database state, not code, and no later §5 entry records them as
+resolved; re-check production before trusting this list.
+
+1. **M0 key rotation + Railway project deletion.** Operational, never done.
+2. **Migrations 002 (`post_mortems`), 003 (`expert_signals`) and 004 (`signal_inbox`) not applied.** Pasteable SQL lives in
+   `packages/db/manual/`; both need super-user in the Supabase SQL Editor (there is no `pgmigrations` table).
+   Post-mortem learning and the entire signals feature stay inert until then.
+3. **`CRYPTO_EXIT_DRY_RUN=true`.** A dry run against production data showed both open positions would be
+   stopped out (BTC −14.9%, ETH −9.1%, ≈ −$860 realised). Crypto still has no broker-side stop — Alpaca paper
+   has no crypto brackets — so exits depend entirely on this path.
+4. **`FRED_API_KEY` unset** → snapshots carry `vix=0, stale_days=999`. The prompt layer now presents this as an
+   explicit data gap rather than a signal, so it no longer triggers spurious vetoes, but the macro input is
+   genuinely missing.
+5. **Alerts may be log-only.** With neither `ALERT_WEBHOOK_URL` nor `RESEND_API_KEY` set on a service, every
+   alert path degrades to logs — the exact condition that hid the 2-day council outage in November.
+6. **Unreconciled BTC position.** The old shared try/catch left the BTC position at roughly 5x its sized
+   notional; the `orders` table still needs to be checked against Alpaca.
+7. **Two fake `schema_failure` rows** in production `decisions` (written by a dry run with a fake key) must be
+   deleted as super-user — `decisions` is append-only for `cp_role`.
+8. **Uncommitted work on `poc/trading-council`.** The expert-signal feed, a root `Dockerfile`, and
+   `scripts/setup-db.mjs` are on disk only; last commit is 0e77542 (2026-11-19).
+
+**Standing lesson from November.** The council "worked" for days while 100% of its stock output failed
+downstream, and died for two days without anyone noticing. Monitor intent *outcomes* and fills, not decision
+counts; a green cron is not a working system.
