@@ -900,8 +900,8 @@ and diagnose failures. Architecture agreed:
 
 **Not done:** the outcome writer (fills -> `signal_outcomes`), the inbox processor, the cadence
 rewrite, dynamic watchlist, stock exit path, `render.yaml` + Dockerfile for `signal-inbox`, the
-Chrome extension. Migrations 002-005 all still unapplied. Nothing deployed. Still no commit since
-0e77542 (2026-11-19).
+Chrome extension. Migrations 002-005 all still unapplied at the time of writing. (Superseded: all of
+this was committed and pushed on 2026-12-13 as 0e77542..41b874d.)
 
 **Three cheap measurements worth running before any strategy commitment:** diff `feed=iex` against
 `feed=sip` 09:30-09:35 highs/lows over a few hundred symbol-days (both free — closes the only
@@ -1128,6 +1128,30 @@ renderable if generation is skipped or fails, since every fact lives in its own 
 the ops-web `/brief` route. The remaining work is wiring; the logic and the schema are complete and
 tested. 298 tests passing across the monorepo, typecheck clean.
 
+### 2026-12-13 (cont'd) — Committed and pushed: 7 commits, 0e77542..41b874d
+
+Everything from the last four sessions is now on `poc/trading-council`, in seven commits split by
+decision rather than by file: expert-signal feed; inbox service + roster; measurement layer; stock
+risk strategy + shared limits; morning brief + regime scoring; research and log; signal prompt
+wiring. 298 tests passing, typecheck clean at the pushed commit. `.claude/` left untracked (local
+tooling). `.env` is gitignored and nothing sensitive was staged.
+
+**What a Render deploy from this branch actually changes at runtime — only one thing:**
+`MAX_POSITION_NAV_FRACTION` 0.05 -> 0.10, so a single position may now be twice as large. That was
+the explicit instruction and it is live-affecting; everything else added here is inert until the
+migrations are applied.
+
+**What stays inert, by design.** The brief crons (07:40 news, 08:00 brief) and the signal path are
+all wrapped so an unapplied migration degrades rather than crashes: `loadActiveSignals` returns []
+when `expert_signals` is absent, `writeNews` warns and returns, `runMorningBrief` catches, and
+`/brief` renders an empty-state page naming migration 006 as the likely cause. So the deploy is
+safe but the brief will show nothing until the SQL is run.
+
+**Still required, and all three need the operator:** apply migrations 002-006 as `postgres`
+(`packages/db/manual/apply_00*.sql`); set `CRYPTO_EXIT_DRY_RUN=false` on `control-plane-crypto` to
+break the deadlock that has frozen the crypto sleeve since 2026-11-13; and M0 key rotation plus
+deleting the old Railway project, still open since the October breach disclosure.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
@@ -1152,7 +1176,7 @@ Database: Supabase Pro, Supavisor session-mode pooling.
 | Phase 2 — ops-web dashboard + `/decisions` | **Done** — NAV, positions, every council run incl. abstains with full reasoning |
 | Phase 2 — Post-mortems | **Code done, inert** — migration 002 was never applied as of 2026-11-13 |
 | Crypto exits & cost-averaging | **Code done, dry-run** — `CRYPTO_EXIT_DRY_RUN` / `CRYPTO_AVERAGING_DRY_RUN` default `true`; nothing exits until deliberately flipped |
-| Expert-signal feed (manual paste) | **Built, uncommitted, unproven** — 26 tests against a stubbed model, never run against a live one; migration 003 not applied |
+| Expert-signal feed (manual paste) | **Built and pushed, unproven** — 26 tests against a stubbed model, never run against a live one; migration 003 not applied |
 | Morning brief (`packages/brief` + migration 006) | **Logic + schema complete, tested (31 tests), unwired** — no 08:00 cron, no narrative call, no `/brief` route. Alpaca's own news API closes the stock-news gap on existing credentials |
 | Regime scoring (`packages/regime`) | **Code complete, tested (44 tests), UNVALIDATED and unwired** — `macro-regime-v1` (bonds/credit/VIX) and `geopolitical-regime-v1` (Fed GPR index). Emit size multipliers, not trades. No backtest harness yet, so no evidence either way |
 | Stock risk strategy (+30% / -20% + averaging escape) | **Code complete, tested (20 new tests), NO CALLER** — `STOCK_MANAGE_CONFIG` + `no_recovery_expected` branch in `packages/sizer`; nothing invokes it for stocks yet |
@@ -1183,7 +1207,7 @@ resolved; re-check production before trusting this list.
 7. **Two fake `schema_failure` rows** in production `decisions` (written by a dry run with a fake key) must be
    deleted as super-user — `decisions` is append-only for `cp_role`.
 8. **Uncommitted work on `poc/trading-council`.** The expert-signal feed, a root `Dockerfile`, and
-   `scripts/setup-db.mjs` are on disk only; last commit is 0e77542 (2026-11-19).
+   `scripts/setup-db.mjs` were on disk only at the time of writing; committed and pushed 2026-12-13.
 
 **Standing lesson from November.** The council "worked" for days while 100% of its stock output failed
 downstream, and died for two days without anyone noticing. Monitor intent *outcomes* and fills, not decision
