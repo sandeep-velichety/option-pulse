@@ -236,6 +236,45 @@ export async function writeCryptoSnapshot(): Promise<void> {
   console.log(
     `[execution] crypto snapshot written: ${symbols.length - missing.length}/${symbols.length} symbols`,
   );
+
+  await pruneOldSnapshots();
+}
+
+/**
+ * Days of full 5-minute snapshot history to keep. Beyond this, only snapshots a decision
+ * actually referenced survive — which is what turns ~370 rows/day into ~2.
+ */
+export const SNAPSHOT_RETENTION_DAYS = Number(process.env['SNAPSHOT_RETENTION_DAYS'] ?? 3);
+
+/**
+ * Delete old, unreferenced snapshots. Called after every write, so retention is maintained by
+ * construction rather than by a cron nobody remembers to schedule.
+ *
+ * The NOT EXISTS clause is belt-and-braces: `decisions.snapshot_id` has a foreign key to this
+ * table, so a referenced row cannot be deleted in any case. Checking explicitly turns what would
+ * be a hard constraint error into a clean skip, which matters because this runs inside the same
+ * process as the claim loop and must never raise.
+ *
+ * Never throws: failing to prune is a disk problem, failing to write a snapshot stops trading.
+ */
+export async function pruneOldSnapshots(): Promise<void> {
+  try {
+    const res = await pool.query(
+      `DELETE FROM market_snapshots m
+        WHERE m.created_at < now() - ($1 || ' days')::interval
+          AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.snapshot_id = m.snapshot_id)`,
+      [String(SNAPSHOT_RETENTION_DAYS)],
+    );
+    if ((res.rowCount ?? 0) > 0) {
+      console.log(`[execution] pruned ${res.rowCount} unreferenced snapshot(s) older than ${SNAPSHOT_RETENTION_DAYS}d`);
+    }
+  } catch (err) {
+    // Most likely: migration 007 not applied, so exec_role has no DELETE here. Say which.
+    console.warn(
+      `[execution] snapshot prune skipped (migration 007 applied?): ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 export async function writeSnapshot(): Promise<void> {
@@ -352,4 +391,6 @@ export async function writeSnapshot(): Promise<void> {
   console.log(
     `[execution] snapshot written: ${symbols.length - missing.length}/${symbols.length} symbols, session=${session}`,
   );
+
+  await pruneOldSnapshots();
 }

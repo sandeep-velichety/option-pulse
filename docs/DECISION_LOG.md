@@ -1201,6 +1201,65 @@ by position.
 Also exported `STOCK_MANAGE_CONFIG` and the shared limits from the sizer barrel. 298 tests passing,
 typecheck clean, `execution` builds and the managed-exit branch is present in `dist`.
 
+### 2026-12-14 (cont'd) — Database full at 500 MB: diagnosis, reset tooling, and retention
+
+**Diagnosis, from the schema rather than from production** (DB access is blocked in this session):
+`market_snapshots` is written **every 5 minutes** — crypto 24/7 (288/day) plus stocks on weekdays
+(~84/day) — and each row holds 210 daily bars per symbol as JSONB. Roughly 370 rows/day of bulk
+JSON over three months is the 500 MB. The audit trail by contrast — `decisions`, `trade_intents`,
+`orders`, `fills`, `nav_history` — is a few thousand small rows.
+
+**Recommendation made, then overruled, and that is recorded here deliberately.** The surgical fix
+is pruning unreferenced snapshots: it reclaims nearly all the space and loses nothing, because a
+snapshot's purpose is to be the input to one decision and afterwards it is a copy of market data
+Alpaca serves again for free. The operator asked for a full destructive reset instead, with a
+snapshot of the history taken first. Proceeded as asked. The cost is explicit: wiping
+`decisions`/`fills`/`nav_history` resets the evaluation clock to zero, and `packages/eval` measures
+exactly that data.
+
+**Built, in the order they must be run:**
+- `scripts/export-history.mjs` — read-only. Dumps the audit trail to timestamped JSON plus a
+  Markdown summary meant to stay readable in a year (decisions by verdict, intents **by status**,
+  NAV endpoints, total LLM spend). Deliberately excludes `market_snapshots.snapshot` and
+  `agent_runs.raw_output`: those are the bulk columns that caused the problem, and they are
+  recoverable from the vendor, whereas the decisions made from them are not.
+- `packages/db/manual/cleanup_market_snapshots.sql` — the surgical alternative, kept because it is
+  still the right tool next time. Measures first, prunes unreferenced snapshots only, and documents
+  that **Postgres does not return space on DELETE** — Supabase keeps showing 500 MB until
+  `VACUUM FULL`, which takes an ACCESS EXCLUSIVE lock and must run while services are idle.
+- `packages/db/manual/reset_all.sql` — the destructive reset. TRUNCATE rather than DROP: it keeps
+  the schema, roles and grants so all four services work immediately afterwards (no re-running
+  001-006, no recreating users), and it frees space **immediately**, unlike DELETE. All tables are
+  truncated in one statement so the foreign keys are satisfied simultaneously. `expert_roster` is
+  deliberately excluded — it is operator configuration, not history.
+
+**Migration 007 — retention, so this cannot recur.** The rule is: delete unreferenced snapshots
+older than `SNAPSHOT_RETENTION_DAYS` (3). What makes it safe is the foreign key that already
+exists: `decisions.snapshot_id` references `market_snapshots`, so any snapshot a decision was made
+from **cannot** be deleted — the database refuses. No judgement is required about which snapshots
+matter; the ones that matter are the ones a decision cites.
+
+The consequence is exactly the **daily-snapshot model** the operator asked for: the last three days
+at full 5-minute resolution, then only the one or two rows per day a decision actually used.
+~370 rows/day becomes ~2.
+
+**Why not simply write one row per day instead**, which was the literal request: `decisions.
+snapshot_id` is how you reconstruct what the council saw at the moment it decided. Upserting a
+single daily row would leave every decision pointing at a row whose contents had since changed,
+destroying the auditability that column exists for. Pruning the unreferenced rows keeps the
+evidence and drops only the noise.
+
+`execution` prunes after every snapshot write, so retention is maintained by construction rather
+than by a cron nobody remembers to schedule. It never throws — failing to prune is a disk problem,
+failing to write a snapshot stops trading — and names migration 007 in the warning when
+`exec_role` lacks the DELETE grant. Migration 007 grants `DELETE ON market_snapshots` to
+`exec_role` alone; `decisions` and `fills` keep their explicit REVOKE of UPDATE and DELETE from
+every role, so the append-only audit trail is untouched.
+
+**Separately confirmed this session:** `ops_user` **fails password authentication**. `ops-web`
+cannot read the database at all, so the dashboard and `/brief` are down regardless of migrations.
+`cp_user` and `exec_user` still authenticate. Add `ops_user` to the rotation list.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
