@@ -1,8 +1,8 @@
 -- Migration 009 (outcome ledger generalised + cp_role can read fills) as plain SQL.
 -- Run as the postgres super-user. Safe to re-run.
 --
--- Prerequisite: migration 005 (signal_outcomes). The DO block below reports and returns if it
--- is missing, so running this first is harmless -- just re-run after 005.
+-- Prerequisite: migration 005 (signal_outcomes). The DO block reports and returns if it is
+-- missing, so running this first is harmless -- just re-run after 005.
 
     -- 1. The outcome writer runs in control-plane and must read what it scores.
     GRANT SELECT ON fills  TO cp_role;
@@ -47,7 +47,7 @@
       -- Idempotency: one position per ticker can close at one instant, so replaying fills twice
       -- cannot create a second row for the same episode.
       CREATE UNIQUE INDEX IF NOT EXISTS signal_outcomes_episode
-        ON signal_outcomes (underlying, closed_at)
-        WHERE closed_at IS NOT NULL;
+        ON signal_outcomes (underlying, exit_at)
+        WHERE exit_at IS NOT NULL;
     END $$;
   

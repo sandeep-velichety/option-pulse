@@ -20,7 +20,7 @@
  * those rows simply have a `signal_id`.
  *
  * IDEMPOTENCY. Outcomes are derived by replaying fills into position episodes, so the same run
- * twice must not write the same episode twice. `(ticker, closed_at)` is the natural key: one
+ * twice must not write the same episode twice. `(underlying, exit_at)` is the natural key: one
  * position per ticker can close at one instant. A unique index on it makes the writer safely
  * re-runnable, which matters because it runs every cycle.
  */
@@ -72,8 +72,8 @@ export const up = (pgm) => {
       -- Idempotency: one position per ticker can close at one instant, so replaying fills twice
       -- cannot create a second row for the same episode.
       CREATE UNIQUE INDEX IF NOT EXISTS signal_outcomes_episode
-        ON signal_outcomes (underlying, closed_at)
-        WHERE closed_at IS NOT NULL;
+        ON signal_outcomes (underlying, exit_at)
+        WHERE exit_at IS NOT NULL;
     END $$;
   `);
 };

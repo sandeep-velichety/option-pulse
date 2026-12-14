@@ -22,7 +22,7 @@ import { clog, cerr } from './log.js';
  *   - a **diagnosis** whose class implies a different fix, with our own defects (late entry,
  *     execution bug, a stop too tight) kept separate from the thesis being wrong.
  *
- * Idempotent: `(underlying, closed_at)` is unique, so re-running cannot double-count an episode.
+ * Idempotent: `(underlying, exit_at)` is unique, so re-running cannot double-count an episode.
  * Never throws — scoring is observation, and it must not be able to stop a trading cycle.
  */
 
@@ -52,10 +52,10 @@ async function loadFills(): Promise<Fill[]> {
 
 /** Episodes already scored, so the writer only does new work. */
 async function loadRecorded(): Promise<Set<string>> {
-  const r = await pool.query<{ underlying: string; closed_at: Date }>(
-    `SELECT underlying, closed_at FROM signal_outcomes WHERE closed_at IS NOT NULL`,
+  const r = await pool.query<{ underlying: string; exit_at: Date }>(
+    `SELECT underlying, exit_at FROM signal_outcomes WHERE exit_at IS NOT NULL`,
   );
-  return new Set(r.rows.map((x) => `${x.underlying}\u0000${x.closed_at.toISOString()}`));
+  return new Set(r.rows.map((x) => `${x.underlying}\u0000${x.exit_at.toISOString()}`));
 }
 
 /**

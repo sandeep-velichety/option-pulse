@@ -1502,6 +1502,17 @@ fire on an assumption; and `source` is hardcoded `'council'` because provenance 
 threaded from decision through to fill. Both are plumbing, not judgement calls, and inventing
 values for them would corrupt the only measurement in the system that means anything.
 
+**Column name wrong, twice in one session.** Migration 009 and the writer's dedupe query both
+referenced `closed_at`, which does not exist — the column is `exit_at`. Caught by the operator
+running it: `42703: column "closed_at" does not exist`. This is the second instance of the same
+mistake today (the first being `post_mortems` in `reset_all.sql`), both from writing SQL against a
+remembered schema rather than the real one. Fixed, and the whole INSERT and SELECT list is now
+validated against migrations 005+009 programmatically rather than by eye.
+
+Worth noting the failure mode was safe but silent-ish: `loadRecorded()` would have thrown, the
+outer catch in `writeOutcomes` would have logged it, and nothing would have been scored — no bad
+data, but also no measurement, and only a log line to say so.
+
 350 tests passing, typecheck clean. **Apply migration 009 before the next control-plane deploy**,
 or the writer logs an error every cycle (harmless — it never throws) and scores nothing.
 
