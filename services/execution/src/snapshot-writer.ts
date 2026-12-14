@@ -5,6 +5,7 @@ import type { MacroContext } from '@trading-council/contracts';
 import { alpaca } from './alpaca.js';
 import { reportIfAlpacaAuth } from './alpaca-auth.js';
 import { pool } from './db.js';
+import { loadBars, syncDailyBars, KEEP_BARS } from './bars-cache.js';
 import {
   ma,
   atr14,
@@ -191,7 +192,7 @@ export async function writeCryptoSnapshot(): Promise<void> {
       symbolSnapshots[symbol] = {
         last,
         prev_close: prevClose,
-        bars_1d: bars,
+        bars_1d: bars.slice(-SNAPSHOT_BAR_TAIL),
         ma20: ma(closes, 20),
         ma50: ma(closes, 50),
         ma200: ma(closes, 200),
@@ -244,6 +245,17 @@ export async function writeCryptoSnapshot(): Promise<void> {
  * Days of full 5-minute snapshot history to keep. Beyond this, only snapshots a decision
  * actually referenced survive — which is what turns ~370 rows/day into ~2.
  */
+/**
+ * Raw bars embedded in a snapshot, per symbol.
+ *
+ * Technicals are computed from the FULL history; this is only what still has a reader. The
+ * allocator prompt never included bars at all, and the only consumers of `bars_1d` are the two
+ * exit managers, whose deepest lookback is 7 closes (`stabiliseLookback`). Storing 210 made each
+ * snapshot ~20 KB per symbol — at 100 symbols that refills a 500 MB database in three days.
+ * 30 leaves generous margin and cuts the stored size roughly sevenfold.
+ */
+export const SNAPSHOT_BAR_TAIL = 30;
+
 export const SNAPSHOT_RETENTION_DAYS = Number(process.env['SNAPSHOT_RETENTION_DAYS'] ?? 3);
 
 /**
@@ -296,30 +308,14 @@ export async function writeSnapshot(): Promise<void> {
 
   for (const symbol of symbols) {
     try {
-      // `start` is REQUIRED: without it Alpaca defaults to "from the start of today", so before
-      // the open there are zero bars (last=0) and afterwards a single partial bar — never enough
-      // for ma20/ma50/ATR/vol. (Stock snapshots had no technicals at all until this was fixed.)
-      // ~420 calendar days ≈ 290 trading days, enough for the 200-day MA. No `limit`: with the
-      // default ascending sort a limit would return the OLDEST bars and drop the latest ones.
-      const rawBars = await alpaca.data.getStockBarsFor(symbol, {
-        timeframe: TimeFrame.Day,
-        start: new Date(Date.now() - 420 * 24 * 60 * 60 * 1000),
-      });
-
-      // Sort ascending by timestamp, keep the most recent 210
-      rawBars.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
-      if (rawBars.length > 210) rawBars.splice(0, rawBars.length - 210);
-      if (rawBars.length === 0) throw new Error(`no bars returned for ${symbol}`);
-
-      // Map Alpaca Bar -> contracts Bar shape
-      const bars: Bar[] = rawBars.map((b) => ({
-        t: b.timestamp.toISOString(),
-        o: b.open,
-        h: b.high,
-        l: b.low,
-        c: b.close,
-        v: b.volume,
-      }));
+      // Daily bars come from the cache, not a fresh fetch. A daily bar is final once the session
+      // closes, so re-downloading 209 settled bars every 5 minutes cost one request per symbol
+      // per cycle and ~20 KB of stored JSONB — the two things that kept the watchlist at five
+      // names. syncDailyBars refreshes the cache once a day; this only reads it.
+      const bars: Bar[] = await loadBars(symbol, KEEP_BARS);
+      if (bars.length === 0) {
+        throw new Error(`no cached bars for ${symbol} — has syncDailyBars run? (migration 008)`);
+      }
 
       const closes = bars.map((b) => b.c);
       const volumes = bars.map((b) => b.v);
@@ -337,7 +333,7 @@ export async function writeSnapshot(): Promise<void> {
       symbolSnapshots[symbol] = {
         last,
         prev_close: prevClose,
-        bars_1d: bars,
+        bars_1d: bars.slice(-SNAPSHOT_BAR_TAIL),
         ma20: ma(closes, 20),
         ma50: ma(closes, 50),
         ma200: ma(closes, 200),

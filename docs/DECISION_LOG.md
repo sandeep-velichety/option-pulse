@@ -1407,6 +1407,48 @@ penalty in a backtest.
 a screen over a few hundred names needs the daily-bars split first. 332 tests passing, typecheck
 clean.
 
+### 2026-12-14 (cont'd) — The daily-bars split: the watchlist can finally grow
+
+**The waste.** `writeSnapshot()` fetched 420 calendar days of bars **per symbol, every 5 minutes**,
+kept 210, and embedded all 210 in the snapshot JSONB. Two costs, both from treating slow-moving
+data as live: one request per symbol per cycle against a 200/min budget, and ~20 KB of stored
+JSONB per symbol per snapshot. A daily bar is final once the session closes — 209 of those 210
+were re-downloaded and re-stored 78 times a day.
+
+**The discovery that made the fix small.** `snapshotForPrompt` never included `bars_1d`: the
+council has never seen a raw bar, only computed technicals. Across the whole repo the only readers
+are `exits.ts:176` and `stock-exits.ts:91`, both of which take ~7 recent closes to judge whether a
+sell-off has stabilised. So 210 bars per symbol were being stored so that two functions could read
+seven closes.
+
+**Migration 008 — `daily_bars`**, keyed `(symbol, bar_date)`. `execution` syncs it at 16:30 ET and
+on boot; the 5-minute writer reads it. The sync is incremental: after the first run a symbol needs
+only the days since its newest cached bar, with a 5-day overlap re-fetched because today's bar is
+provisional while the session is open and vendors occasionally revise a settled one — the upsert
+makes repeats harmless. Boot sync matters because a new symbol in `WATCH_SYMBOLS` would otherwise
+fail the next snapshot with "no cached bars".
+
+**Snapshots now embed a 30-bar tail** (`SNAPSHOT_BAR_TAIL`). Technicals are still computed from the
+full `KEEP_BARS` history, so nothing loses fidelity; only the stored copy shrinks. Applied to
+**both** paths — the crypto writer had the identical embed and runs 288 times a day, making it the
+worse offender of the two.
+
+| Watchlist | Stored per stock day | |
+|---|---|---|
+| 5 symbols | 8 MB | **1 MB** |
+| 100 symbols | 156 MB | **22 MB** |
+| 300 symbols | 467 MB | **67 MB** |
+
+With migration 007's 3-day retention, a 300-name universe now sits around 200 MB instead of
+exceeding the entire quota in three days. Combined with the fetch change, this is what unblocks
+`packages/screen` running over a real universe rather than five hardcoded names.
+
+**Deployment order matters:** apply 008 **before** the next `execution` deploy. The snapshot writer
+now reads the cache and throws "no cached bars" per symbol without the table, which degrades
+snapshots until it exists.
+
+332 tests passing, typecheck clean.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

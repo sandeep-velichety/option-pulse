@@ -34,6 +34,7 @@ import { pool } from './db.js';
 import { claimAndSubmit } from './claim-loop.js';
 import { writeSnapshot, writeCryptoSnapshot } from './snapshot-writer.js';
 import { writeNews } from './news-writer.js';
+import { syncDailyBars } from './bars-cache.js';
 import { startTradeStream, stopStream } from './trade-stream.js';
 import { runEodReconciliation } from './reconciliation.js';
 
@@ -67,6 +68,17 @@ writeSnapshot().catch((err) => {
 });
 
 // Crypto snapshot: every 5 minutes, 24/7 (only runs if WATCH_CRYPTO_SYMBOLS is set)
+// Daily bars: refresh the cache once a day, after the close. A daily bar is final once the
+// session ends, so this is the only time it needs fetching — the 5-minute snapshot writer reads
+// the cache. Also runs on boot so a fresh deploy (or a new symbol in WATCH_SYMBOLS) is populated
+// before the next snapshot, which would otherwise fail with "no cached bars".
+const watchForBars = (process.env['WATCH_SYMBOLS'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+cron.schedule('30 16 * * 1-5', () => {
+  void syncDailyBars(watchForBars);
+}, { timezone: 'America/New_York' });
+
+void syncDailyBars(watchForBars);
+
 // News for the morning brief. 07:40 ET weekdays, 20 minutes before control-plane builds the
 // brief at 08:00 — control-plane cannot fetch this itself, since its credential guard forbids
 // Alpaca keys. Never throws; a missing news tier degrades the brief, nothing more.
