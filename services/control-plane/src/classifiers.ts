@@ -17,13 +17,14 @@ import type { AdversaryResult, RiskOfficerResult } from './types.js';
 export async function callAdversary(
   recommendation: StockRecommendation,
   snapshot: MarketSnapshot,
+  expertSignalsBlock = '',
 ): Promise<AdversaryResult> {
   if (USE_JEV) {
     const { callJevAdversary } = await import('./jev.js');
     return callJevAdversary(recommendation, snapshot);
   }
   const { callLlmAdversary } = await import('./llm-classifiers.js');
-  return callLlmAdversary(recommendation, snapshot);
+  return callLlmAdversary(recommendation, snapshot, expertSignalsBlock);
 }
 
 export async function callRiskOfficer(

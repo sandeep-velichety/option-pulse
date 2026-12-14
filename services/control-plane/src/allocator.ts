@@ -23,6 +23,7 @@ function sha256(s: string): string {
 }
 
 import { regimeForPrompt } from './prompt-view.js';
+import { EXPERT_SIGNALS_GUIDANCE } from './signals.js';
 
 function snapshotForPrompt(snapshot: MarketSnapshot): Record<string, unknown> {
   return {
@@ -80,8 +81,11 @@ export async function callAllocator(
   decisionId: string,
   assetClass: 'stock' | 'crypto' = 'stock',
   recentLessons: Lesson[] = [],
+  /** Pre-formatted "Expert Signals" block (see signals.ts), or '' when there are none. */
+  expertSignalsBlock = '',
 ): Promise<AllocatorCallResult> {
-  const systemPrompt = assetClass === 'crypto' ? CRYPTO_ALLOCATOR_SYSTEM_PROMPT : ALLOCATOR_SYSTEM_PROMPT;
+  const baseSystemPrompt = assetClass === 'crypto' ? CRYPTO_ALLOCATOR_SYSTEM_PROMPT : ALLOCATOR_SYSTEM_PROMPT;
+  const systemPrompt = expertSignalsBlock ? baseSystemPrompt + EXPERT_SIGNALS_GUIDANCE : baseSystemPrompt;
   const promptData = snapshotForPrompt(snapshot);
 
   let userMessage = '';
@@ -94,6 +98,7 @@ export async function callAllocator(
     userMessage = '## Market Snapshot\n';
   }
   userMessage += JSON.stringify(promptData, null, 2);
+  if (expertSignalsBlock) userMessage += `\n\n${expertSignalsBlock}`;
 
   const userContent = `Analyze this market snapshot and recommend one trade:\n\n${userMessage}`;
   const inputHash = sha256(userContent);

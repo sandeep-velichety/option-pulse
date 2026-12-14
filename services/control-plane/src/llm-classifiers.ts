@@ -16,6 +16,7 @@ export const LLM_CLASSIFIER_MODEL = ANTHROPIC_MODEL;
 export async function callLlmAdversary(
   recommendation: StockRecommendation,
   snapshot: MarketSnapshot,
+  expertSignalsBlock = '',
 ): Promise<AdversaryResult> {
   const sym = snapshot.symbols[recommendation.ticker];
   const userContent = JSON.stringify(
@@ -47,7 +48,16 @@ export async function callLlmAdversary(
     system: ADVERSARY_SYSTEM_PROMPT,
     tools: [ADVERSARY_TOOL],
     tool_choice: { type: 'tool', name: 'adversary_verdict' },
-    messages: [{ role: 'user', content: `Review this investment thesis:\n\n${userContent}` }],
+    messages: [
+      {
+        role: 'user',
+        content:
+          `Review this investment thesis:\n\n${userContent}` +
+          (expertSignalsBlock
+            ? `\n\nThe Allocator was also shown these unverified third-party signals. Veto if the thesis leans on them without support from the data:\n${expertSignalsBlock}`
+            : ''),
+      },
+    ],
   });
   const latency_ms = Date.now() - start;
 

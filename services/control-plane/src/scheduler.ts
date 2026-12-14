@@ -4,6 +4,8 @@ import { runCouncil } from './council.js';
 import { writeJournal, writeCycleNote, ensureStrategy, ensureCryptoStrategy } from './journal.js';
 import { clog, cerr, easternNow } from './log.js';
 import { isAuthFailure } from './errors.js';
+import { loadActiveSignals } from './signals-db.js';
+import { formatSignalsForPrompt } from './signals.js';
 import { reportAnthropicAuthFailure } from './auth-alert.js';
 import { parsePositionTickers } from './tickers.js';
 import { runCryptoExits } from './exits.js';
@@ -269,6 +271,13 @@ export async function runCycle(): Promise<void> {
     const portfolio = await loadPortfolioState();
     stage = 'load_lessons';
     const recentLessons = await loadRecentLessons('stock');
+    // Third-party expert opinions (unverified context). Empty until signals are ingested.
+    const signalRows = await loadActiveSignals(Object.keys(snap.snapshot.symbols));
+    const expertSignalsBlock = formatSignalsForPrompt(signalRows, new Date());
+    clog('stock', cycleId, 'signals', {
+      active: signalRows.length,
+      ids: signalRows.map((r) => r.signal_id.slice(0, 8)),
+    });
     clog('stock', cycleId, 'portfolio', {
       nav: +portfolio.currentNav.toFixed(2),
       halt_level: portfolio.haltLevel,
@@ -288,6 +297,7 @@ export async function runCycle(): Promise<void> {
       decisionId,
       'stock',
       recentLessons,
+      expertSignalsBlock,
     );
 
     stage = 'journal';

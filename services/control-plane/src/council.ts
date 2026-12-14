@@ -135,6 +135,7 @@ export async function runCouncil(
   decisionId: string,
   assetClass: 'stock' | 'crypto' = 'stock',
   recentLessons: Lesson[] = [],
+  expertSignalsBlock = '',
 ): Promise<SessionResult> {
   const strategyId = assetClass === 'crypto' ? CRYPTO_STRATEGY_ID : STRATEGY_ID;
   const sleeveId = assetClass === 'crypto' ? CRYPTO_SLEEVE_ID : SLEEVE_ID;
@@ -146,6 +147,7 @@ export async function runCouncil(
     decisionId,
     assetClass,
     recentLessons,
+    expertSignalsBlock,
   );
   agentRunRecords.push(allocatorRun);
   clog(assetClass, sessionRunId.slice(0, 8), 'allocator', {
@@ -185,7 +187,7 @@ export async function runCouncil(
     portfolio.currentNav > 0 ? portfolio.dailyPnlUsd / portfolio.currentNav : 0;
 
   const [adversaryResult, riskOfficerResult] = await Promise.all([
-    callAdversary(recommendation, snapshot),
+    callAdversary(recommendation, snapshot, expertSignalsBlock),
     callRiskOfficer(
       recommendation,
       preSizing,
