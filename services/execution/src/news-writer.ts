@@ -69,29 +69,34 @@ export async function writeNews(): Promise<void> {
   }
 
   try {
+    // An explicit VALUES list, NOT `SELECT * FROM UNNEST(...)`.
+    //
+    // UNNEST flattens a 2-D array completely rather than yielding rows that each contain an
+    // array, so passing `symbols` as text[][] produced:
+    //   column "symbols" is of type text[] but expression is of type text
+    // Building the placeholders gives each article's symbol array its own parameter, which the
+    // driver sends as a genuine text[]. The other bulk inserts in this repo get away with UNNEST
+    // only because every one of their columns is scalar.
+    const COLS = 8;
+    const placeholders = rows
+      .map((_, i) => `($${i * COLS + 1},$${i * COLS + 2},$${i * COLS + 3},$${i * COLS + 4},` +
+                     `$${i * COLS + 5},$${i * COLS + 6},$${i * COLS + 7},$${i * COLS + 8})`)
+      .join(',');
+    const params = rows.flatMap((r) => [
+      r.id, r.headline, r.summary, r.source, r.author, r.url, r.symbols, r.createdAt,
+    ]);
+
     // ON CONFLICT on Alpaca's own id makes re-fetching the same window idempotent.
     const res = await pool.query(
       `INSERT INTO news_items (news_id, headline, summary, source, author, url, symbols, created_at)
-       SELECT * FROM UNNEST(
-         $1::bigint[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[][], $8::timestamptz[]
-       )
+       VALUES ${placeholders}
        ON CONFLICT (news_id) DO NOTHING`,
-      [
-        rows.map((r) => r.id),
-        rows.map((r) => r.headline),
-        rows.map((r) => r.summary),
-        rows.map((r) => r.source),
-        rows.map((r) => r.author),
-        rows.map((r) => r.url),
-        rows.map((r) => r.symbols),
-        rows.map((r) => r.createdAt),
-      ],
+      params,
     );
     console.log(`[execution] news: ${rows.length} fetched, ${res.rowCount ?? 0} new`);
   } catch (err) {
     console.warn(
-      `[execution] news insert failed (migration 006 applied?): ` +
-        `${err instanceof Error ? err.message : String(err)}`,
+      `[execution] news insert failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 }
