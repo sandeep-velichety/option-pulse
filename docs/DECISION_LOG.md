@@ -1614,6 +1614,33 @@ zeroes. The 2026-11-13 fix that records a symbol as *missing* instead of writing
 what made this loud and harmless rather than silent and wrong, and the council would have skipped
 the cycle with `stock_snapshot_has_no_prices` instead of abstaining on fabricated data.
 
+### 2026-12-14 (cont'd) — The brief would have reported "no news" all winter
+
+Asked why there was no news recap, and the answer was a scheduling bug of mine. The two jobs use
+**different clocks**:
+
+| | Schedule | EST | EDT |
+|---|---|---|---|
+| News fetch (`execution`, node-cron with `timezone`) | `40 7 * * 1-5` **ET** | 12:40 UTC | 11:40 UTC |
+| Morning brief (`control-plane-brief`, Render cron) | `0 12 * * 1-5` **UTC** | 07:00 ET | 08:00 ET |
+
+Render cron schedules are UTC with no timezone option, so the brief is fixed in UTC and drifts in
+ET. node-cron takes a timezone, so the news fetch is fixed in ET and drifts in UTC. At 07:40 ET
+they cross: in EST the news lands at 12:40 UTC, **forty minutes after** the brief has already been
+written. Correct in summer, wrong every winter — and it is winter.
+
+Fixed by moving the news fetch to **06:00 ET** (11:00 UTC in EST, 10:00 UTC in EDT), comfortably
+before 12:00 UTC in both halves of the year, with a comment telling the next person to check the
+ordering in BOTH halves whenever either schedule changes. `NEWS_LOOKBACK_HOURS` widened 18 -> 20 so
+a 06:00 ET fetch still reaches back to 10:00 ET the previous day, covering the prior session, the
+after-hours tape and the overnight move.
+
+Worth noting what made this findable: nothing would have alerted. The brief would have rendered
+every morning with an accurate `No news returned` warning, and the warning would have been read as
+a data-tier problem rather than a clock problem. The failure was only visible by comparing two
+schedules expressed in different timezones, in two different files, one of which cannot express a
+timezone at all.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

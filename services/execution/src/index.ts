@@ -86,7 +86,15 @@ void syncDailyBars(watchForBars);
 // News for the morning brief. 07:40 ET weekdays, 20 minutes before control-plane builds the
 // brief at 08:00 — control-plane cannot fetch this itself, since its credential guard forbids
 // Alpaca keys. Never throws; a missing news tier degrades the brief, nothing more.
-cron.schedule('40 7 * * 1-5', () => {
+// 06:00 ET, NOT 07:40. The brief is a Render cron, and Render cron schedules are UTC with no
+// timezone option, so it fires at a FIXED 12:00 UTC — which is 07:00 ET in winter and 08:00 ET in
+// summer. This job uses node-cron with a timezone, so it is fixed in ET and drifts in UTC. At
+// 07:40 ET the two cross over: 12:40 UTC in EST, which is AFTER the brief, so every winter brief
+// would report "no news" while the fetch ran forty minutes later.
+//
+// 06:00 ET is 11:00 UTC in EST and 10:00 UTC in EDT — comfortably before 12:00 UTC either way.
+// Whenever either schedule changes, check the ordering in BOTH halves of the year.
+cron.schedule('0 6 * * 1-5', () => {
   void writeNews();
 }, { timezone: 'America/New_York' });
 

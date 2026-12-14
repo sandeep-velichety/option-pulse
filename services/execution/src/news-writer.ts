@@ -14,8 +14,12 @@ import { pool } from './db.js';
  * claim loop or the snapshot writer running in the same process.
  */
 
-/** How far back to look. The brief wants "what happened in the world" since yesterday's close. */
-export const NEWS_LOOKBACK_HOURS = 18;
+/**
+ * How far back to look. The fetch runs at 06:00 ET, so 20 hours reaches back to 10:00 ET the
+ * previous day — covering the whole prior session, the after-hours tape and the overnight move,
+ * which is what "what happened in the world" means for a pre-market brief.
+ */
+export const NEWS_LOOKBACK_HOURS = 20;
 
 /** Alpaca caps page size; this is plenty for one brief and keeps the call cheap. */
 export const NEWS_LIMIT = 50;
