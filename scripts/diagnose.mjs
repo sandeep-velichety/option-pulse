@@ -136,6 +136,43 @@ await q('pipeline: is each part producing?', `
     FROM signal_outcomes
 `);
 
+// --- which build is actually deployed? ---------------------------------------------------------
+// Inferred from observable behaviour rather than a deploy timestamp, which is both unavailable
+// here and less trustworthy: a deploy can succeed and still be running an image built from an
+// older commit. These fingerprints come from what the running code WRITES.
+await q('deployed build, inferred from data', `
+  SELECT 'execution: daily bar cache (migration 008)' AS signal,
+         CASE WHEN (SELECT count(*) FROM daily_bars) > 0
+              THEN 'POST-008 -- cache is populated'
+              ELSE 'PRE-008 -- daily_bars empty while snapshots exist means the old fetch path' END AS build
+  UNION ALL
+  -- The clearest fingerprint: the post-008 writer trims bars_1d to SNAPSHOT_BAR_TAIL (30). An
+  -- older build embeds up to 210. Reading the length of the newest snapshot's first symbol says
+  -- which writer produced it, with no reference to any deploy record.
+  SELECT 'execution: snapshot bar tail',
+         COALESCE((
+           SELECT CASE WHEN n <= 30 THEN 'POST-008 -- ' || n || ' bars embedded (trimmed)'
+                       ELSE 'PRE-008 -- ' || n || ' bars embedded (untrimmed)' END
+             FROM (
+               SELECT jsonb_array_length(
+                        (snapshot->'symbols'->(
+                           SELECT k FROM jsonb_object_keys(snapshot->'symbols') AS k LIMIT 1
+                        )->'bars_1d')) AS n
+                 FROM market_snapshots ORDER BY as_of DESC LIMIT 1
+             ) x
+         ), 'unknown -- no snapshot with bars')
+  UNION ALL
+  SELECT 'control-plane: outcome writer (migration 009)',
+         CASE WHEN has_table_privilege('cp_role','public.fills','SELECT')
+              THEN 'migration applied -- writer can read fills'
+              ELSE 'migration 009 MISSING -- writer cannot read fills' END
+  UNION ALL
+  SELECT 'control-plane-brief: service exists',
+         CASE WHEN (SELECT count(*) FROM morning_briefs) > 0
+              THEN 'yes -- briefs are being written'
+              ELSE 'no brief yet -- service created, secrets set, and 12:00 UTC passed?' END
+`);
+
 await q('daily_bars coverage per symbol', `
   SELECT symbol, count(*) AS bars, min(bar_date) AS oldest, max(bar_date) AS newest
     FROM daily_bars GROUP BY symbol ORDER BY symbol`);
