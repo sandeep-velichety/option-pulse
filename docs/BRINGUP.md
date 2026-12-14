@@ -3,9 +3,19 @@
 Ordered. Each step says who runs it and how to tell it worked. Later steps assume earlier ones
 passed, so don't skip ahead — the dependency order here is real, not stylistic.
 
-State at the time of writing (2026-12-14): the database has been reset, migrations 002–006 are
-applied, `execution` is running and writing snapshots, and `control-plane` has not yet run since
-the reset.
+**State as of 2026-12-14 09:27 UTC, verified with `scripts/diagnose.mjs`:**
+
+| | |
+|---|---|
+| Migrations 002–009 | applied |
+| `ops_user` | fixed (step 2 done) |
+| `control-plane` | running — crypto cycle abstained on BTC/USD at 08:01 UTC for $0.018 |
+| `execution` | running, but on the **old build** (`daily_bars` = 0 while snapshots are current) |
+| `control-plane-brief` | not created |
+| `signal-inbox` | deliberately deferred until the Chrome extension exists |
+| `FRED_API_KEY` | not set |
+
+So steps 1–3 are done or deferred. The live blocker is a deploy, not a migration.
 
 ---
 
