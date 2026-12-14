@@ -29,8 +29,15 @@ interface SnapshotRow { snapshot: { symbols?: Record<string, { last?: number; pr
 
 async function loadMarket(): Promise<Array<{ symbol: string; last: number; prevClose: number }>> {
   const r = await pool.query<SnapshotRow>(
-    `SELECT snapshot FROM market_snapshots WHERE asset_class = 'stock'
-      ORDER BY created_at DESC LIMIT 1`,
+    // `market_snapshots` has no asset_class column: stock and crypto rows are distinguished by
+    // whether any symbol key contains '/', which is the idiom scheduler.ts already uses. Writing
+    // `WHERE asset_class = 'stock'` here was a column invented from memory and would have failed
+    // every brief with 42703.
+    `SELECT snapshot FROM market_snapshots
+      WHERE NOT EXISTS (
+        SELECT 1 FROM jsonb_object_keys(snapshot->'symbols') AS k WHERE k LIKE '%/%'
+      )
+      ORDER BY as_of DESC LIMIT 1`,
   );
   const symbols = r.rows[0]?.snapshot?.symbols ?? {};
   return Object.entries(symbols)

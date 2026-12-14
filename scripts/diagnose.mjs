@@ -93,9 +93,14 @@ const pos = await q('open positions (latest snapshot)',
 await q('NAV', `SELECT as_of, nav_usd, peak_nav_usd, drawdown_fraction, halt_level
                   FROM nav_history ORDER BY as_of DESC LIMIT 3`);
 
-await q('snapshot freshness',
-  `SELECT asset_class, max(created_at) AS newest,
-          round(extract(epoch from (now() - max(created_at)))/60) AS minutes_old
+// No asset_class column exists: a stock snapshot is one whose symbol keys contain no '/'.
+await q('snapshot freshness by kind',
+  `SELECT CASE WHEN EXISTS (
+            SELECT 1 FROM jsonb_object_keys(snapshot->'symbols') AS k WHERE k LIKE '%/%'
+          ) THEN 'crypto' ELSE 'stock' END AS kind,
+          count(*) AS n,
+          max(as_of) AS newest,
+          round(extract(epoch from (now() - max(as_of)))/60) AS minutes_old
      FROM market_snapshots GROUP BY 1`);
 
 // --- is each moving part actually producing anything? ----------------------------------------

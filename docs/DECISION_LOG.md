@@ -1537,6 +1537,38 @@ data, but also no measurement, and only a log line to say so.
 350 tests passing, typecheck clean. **Apply migration 009 before the next control-plane deploy**,
 or the writer logs an error every cycle (harmless — it never throws) and scores nothing.
 
+### 2026-12-14 (cont'd) — First real diagnosis after the reset, and a third column-name bug
+
+**What the pipeline check showed.** `strategies` = 2, so control-plane booted and recreated them.
+`market_snapshots` = 58 and fresh. A crypto cycle ran at 08:01 UTC and **abstained** on BTC/USD
+for $0.018 — the council is alive and working. No crypto positions, so the sleeve is not blocked.
+All eight tables from migrations 002-009 present.
+
+**`daily_bars` = 0 while snapshots are current.** Those two facts are contradictory under the new
+code: the writer reads the cache and, since the race fix, syncs on demand when it misses. An empty
+`daily_bars` alongside fresh snapshots therefore means **`execution` is still running the old
+build** — it is fetching bars directly, as it did before migration 008. Nothing to fix in code;
+the deploy has not happened.
+
+**Third column-name bug, and this one was in production code.** `morning-brief.ts` queried
+`WHERE asset_class = 'stock'` on `market_snapshots`, which has no such column — every brief would
+have failed with 42703. `market_snapshots` distinguishes stock from crypto by whether any symbol
+key contains '/', which is the idiom `scheduler.ts` has used all along; the brief now uses the same
+predicate. The diagnostic script had the identical mistake and is fixed too.
+
+That is three in one day — `post_mortems` in a TRUNCATE, `closed_at` on `signal_outcomes`,
+`asset_class` on `market_snapshots` — all from writing SQL against a remembered schema rather than
+reading it. Added `scripts/check-sql-columns.mjs`: it parses CREATE TABLE and ALTER TABLE ADD
+COLUMN from the migrations and flags WHERE-clause column references it cannot account for.
+Deliberately crude and reports candidates rather than claiming correctness — a false positive costs
+ten seconds, while each of these bugs cost a deploy cycle. Currently clean across 18 tables and
+166 columns.
+
+**Expected-empty, not broken:** `news_items` (07:40 ET has not run on the new build),
+`morning_briefs` (the `control-plane-brief` service does not exist yet), `signal_outcomes` (no
+position has closed), and `trade_intents`/`nav_history`/`positions_snapshot` (fresh after the
+reset, and the one decision was an abstain).
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
