@@ -1569,6 +1569,51 @@ ten seconds, while each of these bugs cost a deploy cycle. Currently clean acros
 position has closed), and `trade_intents`/`nav_history`/`positions_snapshot` (fresh after the
 reset, and the one decision was an abstain).
 
+### 2026-12-14 (cont'd) — Render CLI, and the real reason nothing was writing: RLS
+
+With the Render CLI authenticated, `execution` turned out to be **live on the latest commit all
+along** (`380dd44`, autoDeploy on commit). The earlier inference that it was running an old build
+was wrong. The logs gave the actual cause, which neither guess had reached:
+
+```
+bars-cache: upsert failed for AAPL: new row violates row-level security policy for "daily_bars"
+snapshot prune skipped (migration 007 applied?): permission denied for table decisions
+snapshot written: 0/5 symbols, session=closed
+```
+
+**1. Row Level Security silently denied every insert into `daily_bars`.** On Supabase a GRANT is
+necessary but not sufficient: RLS is enabled on tables created in `public`, and with RLS on and no
+policy every row is denied regardless of privileges. Migration 008's grant was correct and still
+produced nothing. Note the shape of the failure — not an error at deploy, not a missing table, but
+a per-row denial that only surfaced as "0/5 symbols".
+
+**This was waiting for every table added after migration 001**, not just `daily_bars`:
+`signal_inbox` inserts from the capture endpoint, `signal_outcomes` from the outcome writer,
+`morning_briefs` from the brief, `news_items` from the news fetcher. Each would have failed
+identically, at a different time, and been diagnosed separately as its own mystery.
+
+Migration 010 disables RLS on every table these migrations created rather than writing policies,
+because **this system's access control is Postgres role grants, not RLS**. The Ship Order
+explicitly rejected Supabase's Data API and RLS on the grounds that it reintroduces the "public
+endpoint, weak guard" failure mode the architecture exists to avoid; nothing here is reached
+through PostgREST. Keeping RLS on would mean maintaining a second permission system that only ever
+denies.
+
+**2. The snapshot prune could not read `decisions`.** It checks `NOT EXISTS (SELECT 1 FROM
+decisions ...)` to skip referenced snapshots, but `exec_role` deliberately cannot read that table —
+a design property recorded in `journal.ts`, which is why the exit path carries its reason in
+`trade_intents.bracket.exit_reason`. Rather than grant the table, 010 grants **column-level SELECT
+on `decisions.snapshot_id` only**: the prune can resolve whether a snapshot is referenced and still
+cannot read a verdict, a ticker, or any reasoning.
+
+**Also confirmed from the logs:** `FRED_API_KEY is not set`, so snapshots carry `vix=0`, and all
+six Render services exist with autoDeploy on commit — the Blueprint sync was already done.
+
+**What was right about the guards:** `snapshot written: 0/5 symbols` rather than five rows of
+zeroes. The 2026-11-13 fix that records a symbol as *missing* instead of writing a zero price is
+what made this loud and harmless rather than silent and wrong, and the council would have skipped
+the cycle with `stock_snapshot_has_no_prices` instead of abstaining on fabricated data.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
