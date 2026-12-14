@@ -1256,19 +1256,36 @@ failing to write a snapshot stops trading — and names migration 007 in the war
 `exec_role` alone; `decisions` and `fills` keep their explicit REVOKE of UPDATE and DELETE from
 every role, so the append-only audit trail is untouched.
 
-**The space diagnosis was wrong, and the reset proved it.** After `reset_all.sql` truncated every
-application table, the database still reported **463 MB**. The `market_snapshots` theory was
+**The space diagnosis was right; the measurement was premature.** After `reset_all.sql` truncated
+every application table the database still reported **463 MB**, which was briefly taken as
+disproof. It was not: a per-schema measurement immediately afterwards showed **~19 MB across all
+schemas**, with `pg_catalog` at 13 MB (normal Supabase overhead) and `public` at **616 kB**. So the
+space had in fact been freed, and the 463 MB reading was taken before Postgres released the old
+files — TRUNCATE writes new empty files and marks the old ones for deletion at commit/checkpoint,
+so `pg_database_size()` queried in the same breath still counts them.
+
+Two process lessons, both mine. The original `market_snapshots` theory was inferred from the write
+cadence in the schema and never measured, because DB access was blocked — it should have been
+labelled a hypothesis before a destructive operation was built on it. Then, when the first number
+contradicted it, it was declared wrong on equally thin evidence. One premature measurement does not
+settle a question either way.
+
+Replication slots were checked and there are none, so WAL (112 MB, normal churn) was never pinned.
+Added `packages/db/manual/find_disk_usage.sql`, which measures rather than infers: per-schema and
+per-relation sizes across ALL schemas, WAL size, and replication slots. The `market_snapshots` theory was
 inferred from the 5-minute write cadence visible in the schema and never measured, because DB
 access was blocked in that session — it should have been labelled a hypothesis and tested before a
 destructive operation was built on it. Added `packages/db/manual/find_disk_usage.sql`, which
 measures instead of inferring: per-schema and per-relation sizes across ALL schemas (Supabase also
 ships `storage`, `auth`, `realtime`, `extensions`, `cron`), WAL size, and replication slots.
 
-The leading candidate now is WAL pinned by an **inactive replication slot** — the classic Supabase
-cause of "I deleted everything and the disk is still full", and one that explains the symptom
-exactly: Supabase's reported usage includes WAL, `pg_database_size()` does not, so no amount of
-row deletion moves it. Two unbounded tables nothing in this project truncates are also checked:
-`extensions.pg_stat_statements` and `cron.job_run_details`.
+**Outcome, verified:** the reset succeeded and migrations 002-006 are now applied — every expected
+table exists at 0 rows. `execution` is alive and writing snapshots again. Note that `strategies` is
+also 0: `decisions.strategy_id` is a foreign key to it, so nothing can be journalled until
+`ensureStrategy()` recreates the rows on the next control-plane boot. Added
+`packages/db/manual/verify_migrations.sql`, which checks the OBJECTS each migration creates rather
+than just table names — 004 and 006 contain guarded ALTERs that silently no-op if their
+predecessor has not run, leaving a table present but missing the columns it should have gained.
 
 **Confirmed by running it: migrations 002-006 were never applied.** `reset_all.sql` failed with
 `42P01: relation "post_mortems" does not exist`. My bug — a plain `TRUNCATE a, b, c` aborts
