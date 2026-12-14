@@ -9,6 +9,7 @@ import { formatSignalsForPrompt } from './signals.js';
 import { reportAnthropicAuthFailure } from './auth-alert.js';
 import { parsePositionTickers } from './tickers.js';
 import { runCryptoExits } from './exits.js';
+import { runStockExits } from './stock-exits.js';
 import { sendAlert } from '@trading-council/alerts';
 import type { PortfolioState } from '@trading-council/sizer';
 import type { MarketSnapshot } from '@trading-council/contracts';
@@ -266,6 +267,14 @@ export async function runCycle(): Promise<void> {
       priced_symbols: priced.length,
       vix_available: snap.snapshot.regime.vix_stale_days < 999 && snap.snapshot.regime.vix > 0,
     });
+
+    // Manage what we already hold BEFORE considering anything new: a position at +30% or at the
+    // -20% decision point should be resolved before capital is weighed for another one. Never
+    // throws — a management failure must not stop the council from running.
+    stage = 'stock_exits';
+    await runStockExits(snap.snapshot, snap.snapshotId).catch((err) =>
+      cerr('stock', cycleId, 'stock_exits', err),
+    );
 
     stage = 'load_portfolio';
     const portfolio = await loadPortfolioState();

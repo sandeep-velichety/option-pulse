@@ -51,6 +51,28 @@ export async function submitOrder(
     if (!(orderQty > 0)) {
       throw new Error(`quantity ${intent.qty} rounds to 0 whole shares for ${intent.ticker}`);
     }
+    // A MANAGED EXIT is a sell written by the position manager, identified by the exit_reason the
+    // control-plane puts in `bracket` (exec_role cannot read `decisions`, so that field is the
+    // only channel). It must NOT go down the bracket path below: the entry's own bracket legs are
+    // still live at Alpaca, and submitting a second bracket whose take-profit and stop are both
+    // `lastPrice` would either be rejected or leave two competing exit orders on one position.
+    //
+    // Alpaca's close-position endpoint cancels the symbol's open orders AND liquidates in one
+    // call, which is exactly the semantics needed. Crypto never has brackets, so it keeps the
+    // plain market path.
+    const exitReason = (intent.bracket as { exit_reason?: string } | null | undefined)?.exit_reason;
+    const isManagedExit = intent.side === 'sell' && typeof exitReason === 'string' && exitReason !== '';
+
+    if (isManagedExit && !isCrypto) {
+      console.log(
+        `[execution] order-submitter: managed exit ${intent.ticker} qty=${orderQty} reason=${exitReason} ` +
+          `— closing position (cancels any open bracket legs)`,
+      );
+      order = await alpaca.trading.positions.deleteOpenPosition({
+        symbolOrAssetId: intent.ticker,
+        qty: orderQty,
+      });
+    } else {
     order = isCrypto
       ? await alpaca.trading.orders.market({
           symbol: intent.ticker,
@@ -69,6 +91,7 @@ export async function submitOrder(
           takeProfit: { limitPrice: Math.round(intent.bracket.take_profit_price * 100) / 100 },
           stopLoss: { stopPrice: Math.round(intent.bracket.stop_loss_price * 100) / 100 },
         });
+    }
   } catch (err) {
     console.error(
       `[execution] order-submitter: Alpaca error for intent ${intent.intent_id}`,

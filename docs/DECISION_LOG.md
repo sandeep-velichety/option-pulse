@@ -1152,6 +1152,55 @@ safe but the brief will show nothing until the SQL is run.
 break the deadlock that has frozen the crypto sleeve since 2026-11-13; and M0 key rotation plus
 deleting the old Railway project, still open since the October breach disclosure.
 
+### 2026-12-14 — The stock position manager finally has a caller, and a shipped bug fixed
+
+**Bug shipped yesterday, found and fixed today: the morning brief would never have run.**
+`control-plane` runs with `RUN_ONCE=true`, so `index.ts` executes its cycle and **returns before
+registering any internal `node-cron` schedule**. The 08:00 ET `cron.schedule` added for the brief
+was dead code in production — and nothing would have reported that it had not fired. Fixed by
+handling `RUN_MODE=brief` in the run-once path and adding a `control-plane-brief` Render cron. The
+long-running `execution` worker is unaffected: its internal schedules do fire, so the 07:40 news
+fetch was always fine. Also added `signal-inbox` to `render.yaml`, which had never been declared,
+plus `Dockerfile.signal-inbox` (which builds no workspace packages — the one internet-facing
+service is deliberately standalone).
+
+**Render cron schedules are UTC with no timezone option**, so a fixed hour drifts an hour twice a
+year. The brief is scheduled at 12:00 UTC (07:00 EST / 08:00 EDT) rather than 13:00, chosen so it
+is never LATER than 08:00 ET: a pre-market brief arriving near the open is worth less than one
+arriving early.
+
+**`runStockExits` — the +30% / -20% strategy now runs.** It was tested code with no caller for two
+sessions; `runCryptoExits` was the only thing invoking `managePosition`, and it is crypto-only.
+Now wired into `runCycle` **before** `load_portfolio`, so a position at +30% or at the -20%
+decision point is resolved before capital is weighed for a new one. Wrapped so a management failure
+cannot stop the council.
+
+**The conflict that made this non-trivial: stock positions already have broker-side brackets.** The
+entry submitted a stop and target that live at Alpaca and fire without us, so the manager is a
+second opinion that can act earlier. Submitting a managed exit as an ordinary order would have been
+actively wrong — `writeManagedIntent` sets both bracket prices to `lastPrice`, so a stock exit would
+have gone down the `orders.bracket()` path as a bracket sell with take-profit and stop at the same
+price, while the original legs were still live. Either rejected, or two competing exits on one
+position.
+
+Fixed in `order-submitter.ts`: a managed exit is identified by `bracket.exit_reason` (the only
+channel available, since `exec_role` cannot read `decisions`) and routed to Alpaca's
+**close-position endpoint, which cancels the symbol's open orders AND liquidates in one call** —
+exactly the needed semantics. Crypto keeps the plain market path, having no brackets.
+
+**Dry-run by default**, matching crypto: `STOCK_EXIT_DRY_RUN` and `STOCK_AVERAGING_DRY_RUN` must be
+literally `'false'` to place anything, and the log line names the variable rather than making
+someone grep for it — the crypto sleeve sat frozen for a month because its equivalent was never
+flipped.
+
+**Known limitation, stated rather than assumed away:** ladder state is not tracked per stock
+position, so every position is treated as un-averaged (`adds: 0`). The first add is therefore
+always available and `finalStopFraction` never applies. Tightening this needs an adds counter keyed
+by position.
+
+Also exported `STOCK_MANAGE_CONFIG` and the shared limits from the sizer barrel. 298 tests passing,
+typecheck clean, `execution` builds and the managed-exit branch is present in `dist`.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
@@ -1179,7 +1228,7 @@ Database: Supabase Pro, Supavisor session-mode pooling.
 | Expert-signal feed (manual paste) | **Built and pushed, unproven** — 26 tests against a stubbed model, never run against a live one; migration 003 not applied |
 | Morning brief (`packages/brief` + migration 006) | **Logic + schema complete, tested (31 tests), unwired** — no 08:00 cron, no narrative call, no `/brief` route. Alpaca's own news API closes the stock-news gap on existing credentials |
 | Regime scoring (`packages/regime`) | **Code complete, tested (44 tests), UNVALIDATED and unwired** — `macro-regime-v1` (bonds/credit/VIX) and `geopolitical-regime-v1` (Fed GPR index). Emit size multipliers, not trades. No backtest harness yet, so no evidence either way |
-| Stock risk strategy (+30% / -20% + averaging escape) | **Code complete, tested (20 new tests), NO CALLER** — `STOCK_MANAGE_CONFIG` + `no_recovery_expected` branch in `packages/sizer`; nothing invokes it for stocks yet |
+| Stock risk strategy (+30% / -20% + averaging escape) | **Wired and deployed, DRY RUN** — `runStockExits` runs at the start of every stock cycle; managed exits route through Alpaca's close-position endpoint so bracket legs are cancelled. Set `STOCK_EXIT_DRY_RUN=false` to arm |
 | Evaluation layer (`packages/eval` + migration 005) | **Code complete, tested (47 tests), unapplied** — cost model, refusing-verdict scorer, failure taxonomy, `signal_outcomes` ledger |
 | Expert-signal feed (autonomous capture) | **Partially built** — migration 004, `signal-inbox` service and control-plane inbox helpers are code-complete and tested (35 new tests); the inbox processor, cadence rewrite, dynamic watchlist, stock exit path and the Chrome extension itself are **not written**. Nothing deployed |
 | Tier 2 — TimesFM forecaster | **Sidecar + wiring exist, disabled** — `services/forecaster` (Python), `fm_forecast` plumbed through contracts and prompts; off unless `FORECASTER_URL` is set |

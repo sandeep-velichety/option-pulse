@@ -40,6 +40,13 @@ services:
         value: "true"
       - key: RUN_MODE
         value: stock
+      # Position management for stocks. DRY RUN BY DEFAULT: must be literally 'false' to place
+      # anything. The crypto sleeve sat frozen for a month because its equivalent was never
+      # flipped, so this is named explicitly in the log line the manager prints.
+      - key: STOCK_EXIT_DRY_RUN
+        value: "true"
+      - key: STOCK_AVERAGING_DRY_RUN
+        value: "true"
       # Alerting (any one is enough; both is better). Email via Resend, and/or a Slack/Discord webhook.
       - key: RESEND_API_KEY
         sync: false
