@@ -21,6 +21,16 @@ export interface Fill {
   qty: number;
   price: number;
   at: Date | string;
+  /**
+   * Provenance, carried from the intent and decision behind this fill. All optional: a fill may
+   * predate the plumbing, and inventing a value would be worse than recording none — `diagnose()`
+   * treats a null `exitReason` as "unknown" rather than letting `noise_stopout` fire on a guess.
+   */
+  intentId?: string | null;
+  decisionId?: string | null;
+  strategyId?: string | null;
+  /** From `trade_intents.bracket.exit_reason`: why the position manager closed it. */
+  exitReason?: string | null;
 }
 
 export interface ClosedPosition {
@@ -40,6 +50,15 @@ export interface ClosedPosition {
   exitFills: number;
   /** Gross P&L before costs. `packages/eval/costs` applies the cost model. */
   grossPnlUsd: number;
+
+  // --- provenance, taken from the fills at each end of the episode ---------------------------
+  /** From the FIRST opening fill: what proposed this position. */
+  openIntentId: string | null;
+  openDecisionId: string | null;
+  strategyId: string | null;
+  /** From the LAST closing fill: what closed it, and why. */
+  exitIntentId: string | null;
+  exitReason: string | null;
 }
 
 export interface OpenPosition {
@@ -80,11 +99,16 @@ export function pairFills(fills: ReadonlyArray<Fill>): {
   let openQty = 0, openNotional = 0, openFills = 0, openedAt: Date | null = null;
   let closeQty = 0, closeNotional = 0, closeFills = 0;
   let direction: 'long' | 'short' = 'long';
+  // First opening fill wins (what started the position); last closing fill wins (what ended it,
+  // and why — a scaled exit's final sell carries the reason the manager actually acted on).
+  let openMeta: Fill | null = null;
+  let closeMeta: Fill | null = null;
 
   const reset = () => {
     signed = 0;
     openQty = 0; openNotional = 0; openFills = 0; openedAt = null;
     closeQty = 0; closeNotional = 0; closeFills = 0;
+    openMeta = null; closeMeta = null;
   };
 
   const finish = (at: Date, ticker: string) => {
@@ -102,6 +126,11 @@ export function pairFills(fills: ReadonlyArray<Fill>): {
       heldDays: (at.getTime() - openedAt.getTime()) / DAY_MS,
       entryFills: openFills, exitFills: closeFills,
       grossPnlUsd: gross,
+      openIntentId: openMeta?.intentId ?? null,
+      openDecisionId: openMeta?.decisionId ?? null,
+      strategyId: openMeta?.strategyId ?? null,
+      exitIntentId: closeMeta?.intentId ?? null,
+      exitReason: closeMeta?.exitReason ?? null,
     });
   };
 
@@ -117,8 +146,10 @@ export function pairFills(fills: ReadonlyArray<Fill>): {
     const opening = (direction === 'long' && delta > 0) || (direction === 'short' && delta < 0);
     if (opening) {
       openQty += f.qty; openNotional += f.qty * f.price; openFills++;
+      if (openMeta === null) openMeta = f;
     } else {
       closeQty += f.qty; closeNotional += f.qty * f.price; closeFills++;
+      closeMeta = f; // last closing fill wins
     }
 
     const before = signed;
@@ -135,6 +166,7 @@ export function pairFills(fills: ReadonlyArray<Fill>): {
         openedAt = at;
         signed = delta > 0 ? overshoot : -overshoot;
         openQty = overshoot; openNotional = overshoot * f.price; openFills = 1;
+        openMeta = f;
       }
     }
   }

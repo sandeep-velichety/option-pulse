@@ -166,3 +166,57 @@ describe('pairAllFills', () => {
     expect(open[0]!.ticker).toBe('MSFT');
   });
 });
+
+describe('pairFills — provenance', () => {
+  const withMeta = (
+    side: 'buy' | 'sell', qty: number, price: number, day: number,
+    meta: Partial<Fill> = {},
+  ): Fill => ({ ...f(side, qty, price, day), ...meta });
+
+  it('takes the opening provenance from the FIRST opening fill', () => {
+    const { closed } = pairFills([
+      withMeta('buy', 10, 100, 1, { intentId: 'i-open', decisionId: 'd-1', strategyId: 'default-stock-v1' }),
+      withMeta('buy', 10, 80, 3, { intentId: 'i-add', decisionId: 'd-2', strategyId: 'default-stock-v1' }),
+      withMeta('sell', 20, 95, 6, { intentId: 'i-exit' }),
+    ]);
+    // The add did not start the position, so its intent must not be recorded as the opener.
+    expect(closed[0]).toMatchObject({
+      openIntentId: 'i-open', openDecisionId: 'd-1', strategyId: 'default-stock-v1',
+    });
+  });
+
+  it('takes the exit reason from the LAST closing fill of a scaled exit', () => {
+    // A scaled exit's final sell carries the reason the manager actually acted on.
+    const { closed } = pairFills([
+      withMeta('buy', 20, 100, 1),
+      withMeta('sell', 10, 110, 4, { intentId: 'i-x1', exitReason: 'take_profit' }),
+      withMeta('sell', 10, 112, 5, { intentId: 'i-x2', exitReason: 'recovery' }),
+    ]);
+    expect(closed[0]).toMatchObject({ exitIntentId: 'i-x2', exitReason: 'recovery' });
+  });
+
+  it('carries a stop_loss reason through, so diagnose can tell a stop from a target', () => {
+    const { closed } = pairFills([
+      withMeta('buy', 10, 100, 1),
+      withMeta('sell', 10, 88, 3, { exitReason: 'stop_loss' }),
+    ]);
+    expect(closed[0]!.exitReason).toBe('stop_loss');
+  });
+
+  it('leaves provenance null when the fills carry none, rather than inventing it', () => {
+    const { closed } = pairFills([f('buy', 10, 100, 1), f('sell', 10, 110, 3)]);
+    expect(closed[0]).toMatchObject({
+      openIntentId: null, openDecisionId: null, strategyId: null,
+      exitIntentId: null, exitReason: null,
+    });
+  });
+
+  it('attributes the new episode to the flipping fill when a position reverses through zero', () => {
+    const { closed, open } = pairFills([
+      withMeta('buy', 10, 100, 1, { intentId: 'i-long' }),
+      withMeta('sell', 15, 110, 4, { intentId: 'i-flip', exitReason: 'stop_loss' }),
+    ]);
+    expect(closed[0]).toMatchObject({ openIntentId: 'i-long', exitReason: 'stop_loss' });
+    expect(open).toMatchObject({ direction: 'short', qty: 5 });
+  });
+});

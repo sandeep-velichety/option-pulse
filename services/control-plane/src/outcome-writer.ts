@@ -29,14 +29,36 @@ import { clog, cerr } from './log.js';
 /** How far back to replay fills. Long enough to catch a position opened weeks ago and closed today. */
 export const LOOKBACK_DAYS = 120;
 
-interface FillRow { ticker: string; side: string; qty: string; price: string; created_at: Date }
+interface FillRow {
+  ticker: string; side: string; qty: string; price: string; created_at: Date;
+  intent_id: string | null; decision_id: string | null; strategy_id: string | null;
+  exit_reason: string | null;
+}
 
+/**
+ * Fills, joined to the intent and decision behind them.
+ *
+ * The join is LEFT at every step on purpose. A fill whose order, intent or decision is missing
+ * still needs scoring — the P&L happened — and dropping it would make the scoreboard quietly
+ * incomplete in exactly the cases most worth looking at. Missing provenance arrives as null and
+ * is recorded as null.
+ *
+ * `exit_reason` lives in `trade_intents.bracket` because `exec_role` cannot read `decisions`; it
+ * is the only channel the exit path has, and it is how `diagnose()` tells a stop-out from a
+ * take-profit.
+ */
 async function loadFills(): Promise<Fill[]> {
   const r = await pool.query<FillRow>(
-    `SELECT ticker, side, qty::text, price::text, created_at
-       FROM fills
-      WHERE created_at > now() - ($1 || ' days')::interval
-      ORDER BY created_at ASC`,
+    `SELECT f.ticker, f.side, f.qty::text, f.price::text, f.created_at,
+            ti.intent_id::text   AS intent_id,
+            ti.decision_id::text AS decision_id,
+            ti.strategy_id       AS strategy_id,
+            ti.bracket->>'exit_reason' AS exit_reason
+       FROM fills f
+       LEFT JOIN orders        o  ON o.order_id  = f.order_id
+       LEFT JOIN trade_intents ti ON ti.intent_id = o.intent_id
+      WHERE f.created_at > now() - ($1 || ' days')::interval
+      ORDER BY f.created_at ASC`,
     [String(LOOKBACK_DAYS)],
   );
   return r.rows
@@ -47,6 +69,10 @@ async function loadFills(): Promise<Fill[]> {
       qty: Number(f.qty),
       price: Number(f.price),
       at: f.created_at,
+      intentId: f.intent_id,
+      decisionId: f.decision_id,
+      strategyId: f.strategy_id,
+      exitReason: f.exit_reason,
     }));
 }
 
@@ -72,6 +98,20 @@ function benchmarkFor(p: ClosedPosition): number {
     exitPrice: p.exitPrice,
     notionalUsd: p.entryPrice * p.qty,
   });
+}
+
+/**
+ * Which layer produced this trade, inferred from the strategy that opened it.
+ *
+ * Inferred rather than stored because `decisions` has no source column: every trade today comes
+ * from the council, and adding one would be guessing at a shape the screen and signal paths have
+ * not settled yet. When they do, they will carry their own strategy ids and land here.
+ */
+function sourceFor(strategyId: string | null): 'council' | 'screen' | 'signal' | 'manual' {
+  if (!strategyId) return 'manual';
+  if (strategyId.startsWith('screen-')) return 'screen';
+  if (strategyId.startsWith('signal-')) return 'signal';
+  return 'council';
 }
 
 export async function writeOutcomes(cycleId: string): Promise<void> {
@@ -109,10 +149,9 @@ export async function writeOutcomes(cycleId: string): Promise<void> {
         side: p.direction === 'long' ? 'buy' : 'sell',
         entryPrice: p.entryPrice,
         exitPrice: p.exitPrice,
-        // Fills do not carry the reason the position was closed; the exit path records that on
-        // the intent. Left null rather than guessed, which keeps `noise_stopout` from firing on
-        // an assumption.
-        exitReason: null,
+        // Now threaded from `trade_intents.bracket.exit_reason`, so a stop-out is no longer
+        // indistinguishable from a take-profit. Still null for a fill with no intent behind it.
+        exitReason: p.exitReason,
         signalInstrument: null,
         signalView: p.direction === 'long' ? 'bullish' : 'bearish',
         latencySeconds: null,
@@ -125,18 +164,21 @@ export async function writeOutcomes(cycleId: string): Promise<void> {
            (underlying, direction, source, qty, entry_price, exit_price, our_fill_at, exit_at,
             held_days, entry_fills, exit_fills, pnl_paper_usd, pnl_costed_usd,
             slippage_bps_assumed, benchmark_buyhold_pnl_usd, failure_class, diagnosis_note,
-            settled_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, now())
+            strategy_id, intent_id, exit_reason, settled_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20, now())
          ON CONFLICT DO NOTHING`,
         [
           p.ticker, p.direction,
-          // Provenance is not yet threaded from decision to fill, so 'council' is recorded as the
-          // only current producer of trades rather than inventing a source per row.
-          'council',
+          // Derived from the strategy that opened the position. Only the council produces trades
+          // today, so this reads 'council' in practice — but it is now DERIVED rather than
+          // asserted, so a screen- or signal-sourced trade will label itself correctly without
+          // another change here.
+          sourceFor(p.strategyId),
           p.qty, p.entryPrice, p.exitPrice, p.openedAt, p.closedAt,
           p.heldDays, p.entryFills, p.exitFills,
           costed.pnlPaperUsd, costed.pnlCostedUsd, costed.slippageBpsAssumed,
           benchmark, failureClass, note,
+          p.strategyId, p.openIntentId, p.exitReason,
         ],
       );
       written++;

@@ -1504,11 +1504,24 @@ costed, since paper fills sit near the quote and frictions alone flipped publish
 "beats the market" to "loses to buy-and-hold"), a **buy-and-hold benchmark** over the same ticker,
 notional and window, and a **diagnosis** whose class implies a different fix.
 
-**Two honest gaps, left explicit rather than guessed:** `exitReason` is null because fills do not
-record why a position closed (the exit path puts that on the intent), so `noise_stopout` cannot
-fire on an assumption; and `source` is hardcoded `'council'` because provenance is not yet
-threaded from decision through to fill. Both are plumbing, not judgement calls, and inventing
-values for them would corrupt the only measurement in the system that means anything.
+**Both gaps closed the same day.** `exitReason` and `source` were initially null and hardcoded.
+Now the fills query LEFT JOINs `orders` -> `trade_intents`, picking up `intent_id`, `decision_id`,
+`strategy_id` and `bracket->>'exit_reason'`. The joins are LEFT at every step deliberately: a fill
+whose order or intent is missing still needs scoring — the P&L happened — and dropping it would
+make the scoreboard quietly incomplete in exactly the cases most worth examining. Missing
+provenance arrives as null and is recorded as null.
+
+`exit_reason` lives in `trade_intents.bracket` because `exec_role` cannot read `decisions`; it is
+the only channel the exit path has, and it is what lets `diagnose()` tell a stop-out from a
+take-profit — previously indistinguishable.
+
+Provenance is tracked through the episode with a deliberate asymmetry: the **first** opening fill
+wins (an averaging add did not start the position, so its intent must not be recorded as the
+opener) and the **last** closing fill wins (a scaled exit's final sell carries the reason the
+manager actually acted on). Five tests pin that, including the reversal-through-zero case.
+
+`source` is now DERIVED from the opening strategy id rather than asserted, so a screen- or
+signal-sourced trade will label itself correctly without another change to the writer.
 
 **Column name wrong, twice in one session.** Migration 009 and the writer's dedupe query both
 referenced `closed_at`, which does not exist — the column is `exit_at`. Caught by the operator
