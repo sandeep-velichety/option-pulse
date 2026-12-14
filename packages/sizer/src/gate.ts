@@ -2,6 +2,7 @@ import { GateResult } from "@trading-council/contracts";
 import type { TradeIntent, MarketSnapshot } from "@trading-council/contracts";
 import { DEFAULT_GATE_CONFIG } from "./types.js";
 import type { PortfolioState, GateConfig } from "./types.js";
+import { MAX_POSITION_NAV_FRACTION, ASYM_AGGREGATE_NAV_FRACTION } from "./limits.js";
 
 interface Check {
   name: string;
@@ -96,8 +97,8 @@ export function riskGate(
     detail: `notional_usd=${intent.notional_usd}`,
   });
 
-  // 8. Hard NAV cap — no single position may exceed 5% NAV
-  const hardCap = 0.05 * intent.sizing.nav_at_decision;
+  // 8. Hard NAV cap — no single position may exceed MAX_POSITION_NAV_FRACTION of NAV
+  const hardCap = MAX_POSITION_NAV_FRACTION * intent.sizing.nav_at_decision;
   checks.push({
     name: "notional_hard_cap",
     pass: intent.notional_usd <= hardCap + 0.01, // 1¢ float tolerance
@@ -108,7 +109,7 @@ export function riskGate(
   if (intent.bet_class === "asymmetric") {
     const projected =
       portfolio.asymmetricNotionalOpen + intent.notional_usd;
-    const aggregateCap = 0.05 * intent.sizing.nav_at_decision;
+    const aggregateCap = ASYM_AGGREGATE_NAV_FRACTION * intent.sizing.nav_at_decision;
     checks.push({
       name: "asym_aggregate_ok",
       pass: projected <= aggregateCap + 0.01,

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { kellySizer } from "./kelly.js";
 import type { StockRecommendation } from "@trading-council/contracts";
+import { MAX_POSITION_NAV_FRACTION } from "./limits.js";
 
 const BASE: StockRecommendation = {
   schema_version: 1,
@@ -53,12 +54,19 @@ describe("kellySizer — core bets", () => {
     expect(result.notional_usd).toBeCloseTo(result.kelly_f_capped * NAV, 2);
   });
 
-  it("caps at 5% NAV when quarter-Kelly exceeds it", () => {
-    // Default BASE has est_edge_bps=50, conviction=0.7 → large Kelly fraction
+  it("caps at the hard position limit when quarter-Kelly exceeds it", () => {
+    // Asserted against the constant, not a literal: this test is about the cap being ENFORCED,
+    // so raising the limit should not require editing it. See the canary test below for the value.
     const result = kellySizer(BASE, 0, NAV, 0);
     expect(result.cap_applied).toBe("kelly_cap");
-    expect(result.kelly_f_capped).toBe(0.05);
-    expect(result.notional_usd).toBe(5_000);
+    expect(result.kelly_f_capped).toBe(MAX_POSITION_NAV_FRACTION);
+    expect(result.notional_usd).toBe(MAX_POSITION_NAV_FRACTION * NAV);
+  });
+
+  it("CANARY: the hard position cap is 10% of NAV", () => {
+    // Deliberately pins the VALUE. A hard risk limit should never change silently, so if this
+    // fails, the limit was edited — confirm that was intended rather than updating the number.
+    expect(MAX_POSITION_NAV_FRACTION).toBe(0.1);
   });
 
   it("floors to 0 when edge is negative", () => {
@@ -77,7 +85,7 @@ describe("kellySizer — core bets", () => {
     // To get null kelly_f_raw, we need variance=0 which means est_vol=0 (blocked by schema)
     // Instead test that zero-vol trade gets kelly_cap (saturates at 5%)
     const result = kellySizer(rec, 0, NAV, 0);
-    expect(result.kelly_f_capped).toBeLessThanOrEqual(0.05);
+    expect(result.kelly_f_capped).toBeLessThanOrEqual(MAX_POSITION_NAV_FRACTION);
   });
 
   it("clamps adjusted conviction to [0, 1]", () => {

@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { riskGate } from "./gate.js";
 import type { TradeIntent, MarketSnapshot } from "@trading-council/contracts";
 import type { PortfolioState } from "./types.js";
+import { MAX_POSITION_NAV_FRACTION } from "./limits.js";
 
 // Minimal valid TradeIntent for tests
 const INTENT: TradeIntent = {
@@ -174,11 +175,13 @@ describe("riskGate — individual check failures", () => {
     expect(result2.checks.find((c) => c.name === "notional_positive")?.pass).toBe(false);
   });
 
-  it("fails notional_hard_cap when notional exceeds 5% NAV", () => {
+  it("fails notional_hard_cap when notional exceeds the hard position limit", () => {
+    const nav = INTENT.sizing.nav_at_decision;
+    const overCap = MAX_POSITION_NAV_FRACTION * nav * 1.02; // 2% over the limit
     const intent: TradeIntent = {
       ...INTENT,
-      notional_usd: 5_100,
-      sizing: { ...INTENT.sizing, kelly_f_capped: 0.051 },
+      notional_usd: overCap,
+      sizing: { ...INTENT.sizing, kelly_f_capped: overCap / nav },
     };
     const result = riskGate(intent, SNAPSHOT, PORTFOLIO);
     expect(result.allow).toBe(false);

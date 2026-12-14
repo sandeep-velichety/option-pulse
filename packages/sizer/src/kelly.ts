@@ -8,17 +8,24 @@ export interface SizerOutput {
   variance: number;
   /** Raw Kelly fraction (f*); null when variance is zero */
   kelly_f_raw: number | null;
-  /** Final fraction of NAV to deploy; clamped to [0, 0.05] */
+  /** Final fraction of NAV to deploy; clamped to [0, MAX_POSITION_NAV_FRACTION] */
   kelly_f_capped: number;
   cap_applied: "kelly_cap" | "floor" | "asym_flat_cap" | "asym_aggregate_cap" | "none";
   /** Dollar notional = kelly_f_capped × nav */
   notional_usd: number;
 }
 
-const QUARTER_KELLY = 0.25;
-const CORE_NAV_CAP = 0.05;
-const ASYM_PER_POSITION_CAP = 0.01;
-const ASYM_AGGREGATE_CAP = 0.05;
+import {
+  KELLY_FRACTION,
+  MAX_POSITION_NAV_FRACTION,
+  ASYM_PER_POSITION_NAV_FRACTION,
+  ASYM_AGGREGATE_NAV_FRACTION,
+} from "./limits.js";
+
+const QUARTER_KELLY = KELLY_FRACTION;
+const CORE_NAV_CAP = MAX_POSITION_NAV_FRACTION;
+const ASYM_PER_POSITION_CAP = ASYM_PER_POSITION_NAV_FRACTION;
+const ASYM_AGGREGATE_CAP = ASYM_AGGREGATE_NAV_FRACTION;
 const TRADING_DAYS_PER_YEAR = 252;
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -85,7 +92,7 @@ export function kellySizer(
           : "asym_aggregate_cap";
     }
   } else {
-    // core bet class — quarter-Kelly, capped at 5% NAV
+    // core bet class — quarter-Kelly, capped at MAX_POSITION_NAV_FRACTION of NAV
     if (kelly_f_raw === null || kelly_f_raw <= 0) {
       kelly_f_capped = 0;
       cap_applied = "floor";

@@ -14,20 +14,24 @@
  * loss (loss_reduction, when a recovery stalls). Long-only. Pure: no I/O, no clock reads.
  */
 
+import { MAX_POSITION_NAV_FRACTION } from "./limits.js";
+
 export type ManageReason =
   | "take_profit"
   | "recovery"
   | "loss_reduction"
   | "stop_loss"
   | "time_exit"
-  | "averaging_add";
+  | "averaging_add"
+  /** At the decision point, the evidence says the fall is not over: take the loss now. */
+  | "no_recovery_expected";
 
 export interface ManageConfig {
   // --- averaging ladder ---
   maxAdds: number; // max additional tranches after the opening buy
   addStepFraction: number; // each add needs price this far below the reference (last add or avg cost)
   trancheNavFraction: number; // size of each add, as a fraction of NAV
-  maxPositionNavFraction: number; // hard cap: position cost basis incl. the add (matches the 5% gate cap)
+  maxPositionNavFraction: number; // hard cap: position cost basis incl. the add. Defaults to the gate's own limit.
   // --- "does it make sense?" filters ---
   maxDayDropFraction: number; // do not add into a day that is down more than this
   volumeSpikeZ: number; // ... or a down day on volume at/above this z-score (distribution)
@@ -44,6 +48,18 @@ export interface ManageConfig {
   maxLossNavFraction: number; // hard stop: unrealised loss on the position, as a fraction of NAV
   hardStopFraction: number; // price stop while the ladder still has rungs: this far below the reference
   finalStopFraction: number; // tighter stop once the ladder is used up (no more averaging to rely on)
+  /**
+   * The decision point. When the position is this far below average cost AND the add is declined
+   * by BEARISH evidence (still making new lows, sell-off accelerating, distribution volume,
+   * break-even out of reach), exit at that loss instead of holding and hoping.
+   *
+   * Capacity blockers (ladder exhausted, circuit breaker, daily loss limit, position cap) do NOT
+   * trigger this: they say we cannot afford to average, which is a fact about us, not evidence
+   * about the stock. Those still fall through to HOLD and the price stops below.
+   *
+   * null disables the branch (the original crypto behaviour: decline the add, keep holding).
+   */
+  exitOnBearishBlockAtLossFraction: number | null;
   underwaterMaxHoldDays: number; // time exit for a losing position
   defaultMaxHoldDays: number; // time exit for a profitable position when the thesis horizon is unknown
   holdGraceDays: number;
@@ -57,7 +73,7 @@ export const DEFAULT_MANAGE_CONFIG: ManageConfig = {
   maxAdds: 2,
   addStepFraction: 0.07,
   trancheNavFraction: 0.01,
-  maxPositionNavFraction: 0.05,
+  maxPositionNavFraction: MAX_POSITION_NAV_FRACTION,
   maxDayDropFraction: 0.03,
   volumeSpikeZ: 3,
   stabiliseLookback: 7,
@@ -72,12 +88,61 @@ export const DEFAULT_MANAGE_CONFIG: ManageConfig = {
   maxLossNavFraction: 0.03,
   hardStopFraction: 0.2,
   finalStopFraction: 0.1,
+  exitOnBearishBlockAtLossFraction: null,
   underwaterMaxHoldDays: 45,
   defaultMaxHoldDays: 14,
   holdGraceDays: 1,
   maxDrawdownFraction: 0.1,
   dailyLossLimitFraction: 0.02,
   blockOnHaltLevel: 2,
+};
+
+/**
+ * Stock preset: +30% take profit, -20% decision point.
+ *
+ * The operator's spec was "sell at +30%; at -20% either cost-average if it will bounce, or sell".
+ * That is a branch, not two stops, because a single price cannot be both an add trigger and an
+ * exit trigger. Mapped as:
+ *
+ *   +30%  -> exit, take_profit
+ *   -20%  -> ADD one tranche IF the sell-off has demonstrably stabilised
+ *         -> EXIT at the loss (no_recovery_expected) if the evidence is still bearish
+ *         -> HOLD if the only objection is our own capacity
+ *   -35%  -> hard price stop, whatever anything else says
+ *
+ * Why the hard stop sits below the decision point: averaging down is the one move that converts a
+ * bounded loss into a larger one, so the ladder needs a floor that no judgement can talk its way
+ * past. maxAdds is 1 here rather than 2 — a -20% step is already a wide rung, and two of them
+ * would put the average far from any plausible rebound.
+ *
+ * maxReboundToBreakeven is 0.16, not the crypto 0.12, for arithmetic reasons: entry 100 -> 80 is
+ * -20%, and an equal-size add there sets the average near 90, which needs +12.5% from 80 to reach
+ * break-even. At 0.12 the add would be rejected as out of reach almost every time and the branch
+ * would never fire.
+ */
+export const STOCK_MANAGE_CONFIG: ManageConfig = {
+  ...DEFAULT_MANAGE_CONFIG,
+  takeProfitFraction: 0.30,
+  minTakeProfitFraction: 0.30,
+  maxTakeProfitFraction: 0.30,
+  addStepFraction: 0.20,
+  maxAdds: 1,
+  exitOnBearishBlockAtLossFraction: 0.20,
+  maxReboundToBreakeven: 0.16,
+  // After an add, escape rather than hold out for the +30% target. The point of averaging is to
+  // get out of trouble, so the ladder below fires long before take_profit can.
+  //
+  // 2%, not the crypto 0.5%: a round trip on a wide-spread name costs ~80bp all-in, so a 0.5%
+  // "profit" exit nets a LOSS. 2% clears realistic friction with room to spare and still gets out
+  // quickly. Raise it only if you would rather ride an averaged position for a real gain.
+  recoveryProfitFraction: 0.02,
+  // A stalled recovery: accept 3% below the LOWERED average. After an add at -20% that is roughly
+  // -11% against the original entry — the loss cut by about half, which is the goal.
+  lossReductionFraction: 0.03,
+  stallDays: 7,
+  hardStopFraction: 0.35,
+  finalStopFraction: 0.25,
+  maxLossNavFraction: 0.02,
 };
 
 export interface ManageInput {
@@ -198,7 +263,10 @@ export function managePosition(
     return { action: "hold", reason: null, detail: `hold: ${pct(vsAvg)} vs avg cost ${avg.toFixed(2)}; add needs price <= ${(refPrice * (1 - cfg.addStepFraction)).toFixed(2)} (${pct(-cfg.addStepFraction)} below ${ok(i.lastAddPrice) ? "last add" : "avg cost"})`, blockers: none };
   }
 
+  // Two kinds of "no". `blockers` are our own capacity limits; `bearish` is evidence about the
+  // stock itself. Only the latter can turn a declined add into an exit.
   const blockers: string[] = [];
+  const bearish: string[] = [];
   if (adds >= cfg.maxAdds) blockers.push(`ladder exhausted (${adds}/${cfg.maxAdds} adds)`);
   if (i.haltLevel >= cfg.blockOnHaltLevel) blockers.push(`circuit breaker level ${i.haltLevel}`);
   if (i.drawdownFraction >= cfg.maxDrawdownFraction) blockers.push(`portfolio drawdown ${pct(i.drawdownFraction)} >= ${pct(cfg.maxDrawdownFraction)}`);
@@ -211,9 +279,9 @@ export function managePosition(
   }
 
   const dayChange = ok(i.prevClose) ? last / i.prevClose - 1 : 0;
-  if (dayChange < -cfg.maxDayDropFraction) blockers.push(`sell-off still accelerating: ${pct(dayChange)} today`);
+  if (dayChange < -cfg.maxDayDropFraction) bearish.push(`sell-off still accelerating: ${pct(dayChange)} today`);
   if (typeof i.volumeZ === "number" && i.volumeZ >= cfg.volumeSpikeZ && dayChange < 0) {
-    blockers.push(`high-volume down day (volume z=${i.volumeZ.toFixed(1)}) — distribution, not a bottom`);
+    bearish.push(`high-volume down day (volume z=${i.volumeZ.toFixed(1)}) — distribution, not a bottom`);
   }
 
   const closes = i.recentCloses ?? [];
@@ -222,7 +290,7 @@ export function managePosition(
   } else {
     const lowest = Math.min(...closes.slice(-cfg.stabiliseLookback));
     if (last < lowest * (1 + cfg.stabiliseBounceFraction)) {
-      blockers.push(`still making new lows (price ${last} within ${pct(cfg.stabiliseBounceFraction)} of the ${cfg.stabiliseLookback}-day low ${lowest.toFixed(2)})`);
+      bearish.push(`still making new lows (price ${last} within ${pct(cfg.stabiliseBounceFraction)} of the ${cfg.stabiliseLookback}-day low ${lowest.toFixed(2)})`);
     }
   }
 
@@ -231,12 +299,29 @@ export function managePosition(
     newAvg = (qty * avg + tranche) / (qty + tranche / last);
     const rebound = newAvg / last - 1;
     if (rebound > cfg.maxReboundToBreakeven) {
-      blockers.push(`break-even out of reach: needs +${pct(rebound)} even after averaging (max ${pct(cfg.maxReboundToBreakeven)})`);
+      bearish.push(`break-even out of reach: needs +${pct(rebound)} even after averaging (max ${pct(cfg.maxReboundToBreakeven)})`);
     }
   }
 
-  if (blockers.length > 0) {
-    return { action: "hold", reason: null, detail: `hold: ${pct(vsAvg)} vs avg cost; add declined`, blockers };
+  const allBlockers = [...blockers, ...bearish];
+
+  // The decision point: deep enough to matter, and the evidence says the fall is not over.
+  const thr = cfg.exitOnBearishBlockAtLossFraction;
+  // EPS because 80/100 - 1 is -0.19999999999999996, which is not <= -0.20: without it a
+  // position sitting exactly on the decision point silently never fires.
+  if (thr !== null && bearish.length > 0 && vsAvg <= -thr + 1e-9) {
+    return {
+      action: "exit",
+      reason: "no_recovery_expected",
+      detail:
+        `price ${last} is ${pct(vsAvg)} vs avg cost ${avg.toFixed(2)} (decision point -${pct(thr)}) ` +
+        `and averaging was declined on bearish evidence: ${bearish.join("; ")} — taking the loss`,
+      blockers: allBlockers,
+    };
+  }
+
+  if (allBlockers.length > 0) {
+    return { action: "hold", reason: null, detail: `hold: ${pct(vsAvg)} vs avg cost; add declined`, blockers: allBlockers };
   }
 
   return {

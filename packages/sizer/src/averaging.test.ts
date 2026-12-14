@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { managePosition, DEFAULT_MANAGE_CONFIG } from "./averaging.js";
+import { managePosition, DEFAULT_MANAGE_CONFIG, STOCK_MANAGE_CONFIG } from "./averaging.js";
 import type { ManageInput } from "./averaging.js";
+import { MAX_POSITION_NAV_FRACTION } from "./limits.js";
 
 const NOW = new Date("2026-11-20T12:00:00Z");
 const DAY = 86_400_000;
@@ -76,8 +77,12 @@ describe("managePosition — cost averaging only when it makes sense", () => {
     expect(r.blockers.join(" ")).toContain("out of reach");
   });
 
-  it("respects the 5% NAV position cap", () => {
-    const r = run({ qty: 55, entryPrice: 100 }); // $5,500 cost already > 5% of $100k
+  it("respects the hard NAV position cap", () => {
+    // Derived from the constant so raising the limit does not quietly make this test vacuous:
+    // a cost basis already 5% OVER the cap, so even a $1k tranche cannot fit beneath it.
+    const navUsd = 100_000;
+    const qty = (MAX_POSITION_NAV_FRACTION * navUsd * 1.05) / 100;
+    const r = run({ qty, entryPrice: 100 });
     expect(r.action).toBe("hold");
     expect(r.blockers.join(" ")).toContain("position cost cap");
   });
@@ -197,6 +202,191 @@ describe("managePosition — hard stops and time limits", () => {
 
   it("exposes sane defaults", () => {
     expect(DEFAULT_MANAGE_CONFIG.maxAdds).toBe(2);
-    expect(DEFAULT_MANAGE_CONFIG.maxPositionNavFraction).toBe(0.05);
+    expect(DEFAULT_MANAGE_CONFIG.maxPositionNavFraction).toBe(MAX_POSITION_NAV_FRACTION);
+  });
+});
+
+// --- Stock preset: +30% / -20% decision point -------------------------------------------------
+
+describe("STOCK_MANAGE_CONFIG — the -20% branch", () => {
+  const cfg = STOCK_MANAGE_CONFIG;
+  const now = new Date("2026-12-05T15:00:00Z");
+
+  /** Position bought at 100, now at `last`. Stable tape unless overridden. */
+  const pos = (last: number, over: Partial<ManageInput> = {}): ManageInput => ({
+    entryPrice: 100,
+    lastPrice: last,
+    // 20 shares at 100 = $2,000 = 2% of NAV. Deliberately BELOW the 5% position cap: a position
+    // opened at the cap cannot be averaged at all, since the add would breach it.
+    qty: 20,
+    navUsd: 100_000,
+    haltLevel: 0,
+    drawdownFraction: 0,
+    dailyPnlUsd: 0,
+    adds: 0,
+    lastAddPrice: null,
+    prevClose: last,
+    volumeZ: 0,
+    // Fell to 76, bounced, now 80: a low is IN the window and the price is above it.
+    // (Closes all above `last` would mean the price is making a new low — the opposite.)
+    recentCloses: [88, 85, 82, 78, 76, 79, 80],
+    openedAt: new Date("2026-12-01T15:00:00Z"),
+    now,
+    ...over,
+  });
+
+  it("takes profit at +30%", () => {
+    const r = managePosition(pos(130), cfg);
+    expect(r.action).toBe("exit");
+    expect(r.reason).toBe("take_profit");
+  });
+
+  it("does not take profit at +25%", () => {
+    expect(managePosition(pos(125), cfg).reason).not.toBe("take_profit");
+  });
+
+  it("ADDS at -20% when the sell-off has stabilised", () => {
+    const r = managePosition(pos(80), cfg);
+    expect(r.action).toBe("add");
+    expect(r.reason).toBe("averaging_add");
+    // The add must actually lower the average cost, or it is pointless.
+    expect(r.newAvgEntry!).toBeLessThan(100);
+  });
+
+  it("EXITS at -20% when the price is still making new lows", () => {
+    const r = managePosition(pos(80, { recentCloses: [95, 92, 88, 85, 83, 81, 80.2] }), cfg);
+    expect(r.action).toBe("exit");
+    expect(r.reason).toBe("no_recovery_expected");
+    expect(r.detail).toContain("still making new lows");
+  });
+
+  it("EXITS at -20% when the sell-off is still accelerating today", () => {
+    const r = managePosition(pos(80, { prevClose: 90 }), cfg);
+    expect(r.action).toBe("exit");
+    expect(r.reason).toBe("no_recovery_expected");
+    expect(r.detail).toContain("accelerating");
+  });
+
+  it("EXITS at -20% on a high-volume down day (distribution, not a bottom)", () => {
+    const r = managePosition(pos(80, { prevClose: 82, volumeZ: 4 }), cfg);
+    expect(r.action).toBe("exit");
+    expect(r.reason).toBe("no_recovery_expected");
+  });
+
+  it("HOLDS rather than exiting when the only objection is our own capacity", () => {
+    // Daily loss limit hit: we cannot afford to average, but that says nothing about the stock.
+    const r = managePosition(pos(80, { dailyPnlUsd: -5_000 }), cfg);
+    expect(r.action).toBe("hold");
+    expect(r.blockers.join(" ")).toContain("daily loss limit");
+  });
+
+  it("HOLDS on a circuit breaker instead of force-selling into it", () => {
+    const r = managePosition(pos(80, { haltLevel: 3 }), cfg);
+    expect(r.action).toBe("hold");
+  });
+
+  it("does not fire the branch above the decision point", () => {
+    // -10%: bearish tape, but not deep enough to decide. No add either (needs -20%).
+    const r = managePosition(pos(90, { recentCloses: [99, 97, 95, 93, 91, 90, 90] }), cfg);
+    expect(r.reason).not.toBe("no_recovery_expected");
+  });
+
+  it("still enforces the hard price stop below the decision point", () => {
+    const r = managePosition(pos(60), cfg);
+    expect(r.action).toBe("exit");
+    expect(r.reason).toBe("stop_loss");
+  });
+
+  it("allows only one add, then relies on stops", () => {
+    const r = managePosition(pos(64, { adds: 1, lastAddPrice: 80 }), cfg);
+    expect(r.action).not.toBe("add");
+  });
+
+  it("reports every blocker, bearish and capacity alike, for the audit trail", () => {
+    const r = managePosition(pos(80, { recentCloses: [95, 92, 88, 85, 83, 81, 80], dailyPnlUsd: -5_000 }), cfg);
+    const joined = r.blockers.join(" ");
+    expect(joined).toContain("daily loss limit");
+    expect(joined).toContain("still making new lows");
+  });
+
+  it("leaves crypto behaviour unchanged: the default config never exits on bearish evidence", () => {
+    const r = managePosition(pos(80, { recentCloses: [95, 92, 88, 85, 83, 81, 80] }), DEFAULT_MANAGE_CONFIG);
+    expect(r.reason).not.toBe("no_recovery_expected");
+  });
+});
+
+describe("STOCK_MANAGE_CONFIG — escaping after an add", () => {
+  const cfg = STOCK_MANAGE_CONFIG;
+  const now = new Date("2026-12-05T15:00:00Z");
+
+  /**
+   * A position that has ALREADY averaged once: bought at 100, added at 80, so the average cost
+   * is now 92.3. `entryPrice` is the current (lowered) average — that is what the caller passes.
+   */
+  const averaged = (last: number, over: Partial<ManageInput> = {}): ManageInput => ({
+    entryPrice: 92.3,
+    lastPrice: last,
+    qty: 32.5,
+    navUsd: 100_000,
+    haltLevel: 0,
+    drawdownFraction: 0,
+    dailyPnlUsd: 0,
+    adds: 1,
+    lastAddPrice: 80,
+    prevClose: last,
+    volumeZ: 0,
+    recentCloses: [88, 85, 82, 78, 76, 79, 80],
+    openedAt: new Date("2026-11-20T15:00:00Z"),
+    now,
+    ...over,
+  });
+
+  it("sells for a profit against the LOWERED average, still below the original entry", () => {
+    // 94.2 is a loss vs the original 100, but a gain vs the 92.3 average: the whole point.
+    const r = managePosition(averaged(94.2), cfg);
+    expect(r.action).toBe("exit");
+    expect(r.reason).toBe("recovery");
+    expect(r.detail).toContain("LOWERED avg cost");
+  });
+
+  it("does NOT sell on a bounce too small to clear round-trip costs", () => {
+    // +0.5% above the lowered average — what the crypto default would have taken.
+    const r = managePosition(averaged(92.8), cfg);
+    expect(r.reason).not.toBe("recovery");
+  });
+
+  it("cuts the loss once a recovery stalls, rather than waiting indefinitely", () => {
+    const r = managePosition(averaged(89.6, {
+      lastAddAt: new Date("2026-11-26T15:00:00Z"), // 9 days before `now`, past stallDays 7
+    }), cfg);
+    expect(r.action).toBe("exit");
+    expect(r.reason).toBe("loss_reduction");
+  });
+
+  it("the stalled exit is a materially smaller loss than the -20% it averaged at", () => {
+    // 89.6 against the ORIGINAL 100 entry is about -10%, versus the -20% decision point.
+    const lossVsOriginal = 89.6 / 100 - 1;
+    expect(lossVsOriginal).toBeGreaterThan(-0.12);
+    expect(lossVsOriginal).toBeLessThan(0);
+  });
+
+  it("holds a stalled position that has not yet stalled long enough", () => {
+    const r = managePosition(averaged(89.6, {
+      lastAddAt: new Date("2026-12-03T15:00:00Z"), // 2 days: inside stallDays
+    }), cfg);
+    expect(r.reason).not.toBe("loss_reduction");
+  });
+
+  it("still honours the +30% target if the position runs that far", () => {
+    const r = managePosition(averaged(92.3 * 1.31), cfg);
+    expect(r.action).toBe("exit");
+    expect(r.reason).toBe("take_profit");
+  });
+
+  it("stops out on the tighter ladder-exhausted stop, since there is no second add to rely on", () => {
+    // finalStopFraction 0.25 below the last add at 80 => 60.
+    const r = managePosition(averaged(59), cfg);
+    expect(r.action).toBe("exit");
+    expect(r.reason).toBe("stop_loss");
   });
 });
