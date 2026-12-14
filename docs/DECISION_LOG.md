@@ -1256,6 +1256,14 @@ failing to write a snapshot stops trading — and names migration 007 in the war
 `exec_role` alone; `decisions` and `fills` keep their explicit REVOKE of UPDATE and DELETE from
 every role, so the append-only audit trail is untouched.
 
+**Confirmed by running it: migrations 002-006 were never applied.** `reset_all.sql` failed with
+`42P01: relation "post_mortems" does not exist`. My bug — a plain `TRUNCATE a, b, c` aborts
+entirely if any one table is missing, and I had assumed the migrations had landed. Rewritten as a
+`DO` block that intersects the wanted list against `pg_tables` and truncates whatever exists, still
+in one statement so the foreign keys are satisfied together. This also settles the long-open
+question from 2026-11-12: `post_mortems` has been absent the whole time, so the post-mortem writer
+has never stored a row.
+
 **Separately confirmed this session:** `ops_user` **fails password authentication**. `ops-web`
 cannot read the database at all, so the dashboard and `/brief` are down regardless of migrations.
 `cp_user` and `exec_user` still authenticate. Add `ops_user` to the rotation list.

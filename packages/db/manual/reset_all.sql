@@ -37,33 +37,43 @@ ORDER BY 1;
 -- --------------------------------------------------------------------------------------------
 -- The reset.
 --
--- `expert_roster` is deliberately NOT in this list: it is operator configuration (which Discord
--- authors count as experts), not history, and rebuilding it by hand is tedious. Add it explicitly
--- if you want it cleared too.
+-- `expert_roster` is deliberately NOT in the list: it is operator configuration (which Discord
+-- authors count as experts), not history. On a database where migration 004 has not been applied
+-- it does not exist yet anyway. Add it explicitly if you ever want it cleared too.
 --
 -- `strategies` and `prompt_versions` ARE included; both are recreated automatically --
 -- `ensureStrategy()` / `ensureCryptoStrategy()` run on every control-plane boot, and a prompt
 -- version row is written on first use.
 -- --------------------------------------------------------------------------------------------
 
-TRUNCATE TABLE
-  fills,
-  orders,
-  trade_intents,
-  post_mortems,
-  signal_outcomes,
-  decisions,
-  agent_runs,
-  prompt_versions,
-  market_snapshots,
-  positions_snapshot,
-  nav_history,
-  expert_signals,
-  signal_inbox,
-  morning_briefs,
-  news_items,
-  strategies
-RESTART IDENTITY CASCADE;
+-- Truncates only the tables that actually EXIST.
+--
+-- A plain `TRUNCATE a, b, c` aborts entirely if any one table is missing, and on this database
+-- migrations 002-006 were never applied -- so post_mortems, expert_signals, signal_inbox,
+-- expert_roster, signal_outcomes, morning_briefs and news_items may all be absent. This block
+-- intersects the wanted list with pg_tables and truncates whatever is there, in a single
+-- statement so the foreign keys are still satisfied simultaneously.
+DO $$
+DECLARE
+  wanted text[] := ARRAY[
+    'fills', 'orders', 'trade_intents', 'post_mortems', 'signal_outcomes', 'decisions',
+    'agent_runs', 'prompt_versions', 'market_snapshots', 'positions_snapshot', 'nav_history',
+    'expert_signals', 'signal_inbox', 'morning_briefs', 'news_items', 'strategies'
+  ];
+  found text;
+BEGIN
+  SELECT string_agg(quote_ident(tablename), ', ')
+    INTO found
+    FROM pg_tables
+   WHERE schemaname = 'public' AND tablename = ANY(wanted);
+
+  IF found IS NULL THEN
+    RAISE NOTICE 'No matching tables found -- nothing to truncate.';
+  ELSE
+    RAISE NOTICE 'Truncating: %', found;
+    EXECUTE format('TRUNCATE TABLE %s RESTART IDENTITY CASCADE', found);
+  END IF;
+END $$;
 
 -- --------------------------------------------------------------------------------------------
 -- After. TRUNCATE frees the space without a VACUUM FULL, but ANALYZE refreshes the planner's
