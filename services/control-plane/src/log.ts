@@ -7,7 +7,7 @@
  * line: `done` (a decision was journaled), `skip` (deliberate, with a reason) or `error`
  * (with the stage it died in). Search Render logs for `[control-plane][stock]` and the cycle id.
  */
-export type LogScope = 'stock' | 'crypto' | 'boot';
+export type LogScope = 'stock' | 'crypto' | 'boot' | 'brief';
 
 export function clog(
   scope: LogScope,

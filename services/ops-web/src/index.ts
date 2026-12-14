@@ -8,6 +8,8 @@ import express from 'express';
 import pg from 'pg';
 import crypto from 'node:crypto';
 import { renderDecisionsPage, VERDICTS } from './decisions-page.js';
+import { renderBriefPage } from './brief-page.js';
+import type { BriefRow } from './brief-page.js';
 import type { DecisionRow } from './decisions-page.js';
 
 const { Pool } = pg;
@@ -71,6 +73,27 @@ app.use((req, res, next) => {
 });
 
 app.get('/health', (_req, res) => res.json({ ok: true }));
+
+// Morning brief. Reads the stored row only — ops-web cannot build one (SELECT-only role, no
+// model key), and recomputing on view would silently rewrite what the 08:00 snapshot said.
+app.get('/brief', async (req, res) => {
+  try {
+    const date = typeof req.query['date'] === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query['date'])
+      ? req.query['date']
+      : null;
+    const r = await pool.query<BriefRow>(
+      date
+        ? `SELECT * FROM morning_briefs WHERE brief_date = $1`
+        : `SELECT * FROM morning_briefs ORDER BY brief_date DESC LIMIT 1`,
+      date ? [date] : [],
+    );
+    res.type('html').send(renderBriefPage(r.rows[0] ?? null));
+  } catch (err) {
+    // Most likely cause: migration 006 not applied. Say so rather than throwing a 500.
+    console.error('[ops-web] /brief failed', err);
+    res.type('html').status(200).send(renderBriefPage(null));
+  }
+});
 
 app.get('/api/ops/nav', async (_req, res) => {
   try {
@@ -247,6 +270,7 @@ app.get('/', async (_req, res) => {
 <body>
 <h1>Trading Council</h1>
 <p style="margin-bottom:12px"><a href="/decisions" style="color:#93c5fd">→ Proposed &amp; abstained decisions, with reasons</a></p>
+<p style="margin-bottom:12px"><a href="/brief" style="color:#93c5fd">→ This morning's brief</a></p>
 <p class="subtitle">Paper trading dashboard — auto-refreshes every 60s <span class="refresh">Last loaded: ${new Date().toLocaleString()}</span></p>
 
 <div class="cards">

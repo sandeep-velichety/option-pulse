@@ -33,6 +33,7 @@ import { reportIfAlpacaAuth } from './alpaca-auth.js';
 import { pool } from './db.js';
 import { claimAndSubmit } from './claim-loop.js';
 import { writeSnapshot, writeCryptoSnapshot } from './snapshot-writer.js';
+import { writeNews } from './news-writer.js';
 import { startTradeStream, stopStream } from './trade-stream.js';
 import { runEodReconciliation } from './reconciliation.js';
 
@@ -66,6 +67,13 @@ writeSnapshot().catch((err) => {
 });
 
 // Crypto snapshot: every 5 minutes, 24/7 (only runs if WATCH_CRYPTO_SYMBOLS is set)
+// News for the morning brief. 07:40 ET weekdays, 20 minutes before control-plane builds the
+// brief at 08:00 — control-plane cannot fetch this itself, since its credential guard forbids
+// Alpaca keys. Never throws; a missing news tier degrades the brief, nothing more.
+cron.schedule('40 7 * * 1-5', () => {
+  void writeNews();
+}, { timezone: 'America/New_York' });
+
 cron.schedule('*/5 * * * *', () => {
   writeCryptoSnapshot().catch((err) => {
     console.error('[execution] crypto snapshot-writer cron error', err);

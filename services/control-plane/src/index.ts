@@ -16,6 +16,7 @@ import './preflight.js';
 import cron from 'node-cron';
 import { pool } from './db.js';
 import { initScheduler, runCycle, runCryptoCycle } from './scheduler.js';
+import { runMorningBrief } from './morning-brief.js';
 import { explainBootError } from './log.js';
 import { probeAnthropic, reportAnthropicAuthFailure, councilAuthFailed } from './auth-alert.js';
 
@@ -89,6 +90,13 @@ async function main(): Promise<void> {
   // runCycle() enforces the 9:30–10:30 window itself; the cron just wakes it up.
   cron.schedule('* 9,10 * * 1-5', () => {
     runCycle().catch((err) => console.error('[control-plane] runCycle error', err));
+  }, { timezone: 'America/New_York' });
+
+  // Morning brief: 08:00 ET weekdays, 90 minutes before the open. node-cron's `timezone`
+  // option handles DST, which matters here — a fixed UTC hour would drift an hour twice a year
+  // and silently publish the brief after the open for half the year.
+  cron.schedule('0 8 * * 1-5', () => {
+    void runMorningBrief();
   }, { timezone: 'America/New_York' });
 
   // Crypto cron: every 2 hours, 24/7 (no trading window — crypto never closes)
