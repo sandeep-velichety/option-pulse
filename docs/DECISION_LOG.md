@@ -1299,6 +1299,63 @@ has never stored a row.
 cannot read the database at all, so the dashboard and `/brief` are down regardless of migrations.
 `cp_user` and `exec_user` still authenticate. Add `ops_user` to the rotation list.
 
+### 2026-12-14 (cont'd) — Candidate selection architecture: screen, news, and a research cache
+
+A sequence of design decisions about where stocks come from. Recorded because several reverse
+earlier assumptions.
+
+**day-trader-skill is the screener; TradingAgents is not.** TradingAgents has no screener at all —
+it takes one ticker and researches it, and cannot narrow a universe. day-trader's five setups are
+real screening rules, all in Python (portable), MIT, and **four of the five need only daily closes
+already in the pipeline**: `breakout_20d`, `bull_flag`, `reclaim_ma20`, `oversold`,
+`oversold_bounce`. Only ORB needs intraday. The setups are unproven as strategies, but as a
+*candidate generator* that is acceptable: the screen narrows, and `packages/eval` decides whether
+anything it produces works.
+
+**News supplies the universe, and the ticker extraction is free.** Alpaca's news API returns a
+`symbols[]` array per article, so "which stocks are in the news" needs no model. That leaves the
+LLM scoring sentiment and materiality, which is the one use with peer-reviewed support behind it
+(Lopez-Lira & Tang, *JFE* 184). Caveat recorded: that result was strongest in **small caps and
+negative news**, close to the opposite of the mega-cap headlines most feeds carry.
+
+**Tauric's data pool, not its research runs — then reversed by caching.** Standard tier gives 7,000
+AI credits/day against 4,587.52 reserved per research run, i.e. **~1.5 runs/day**. Initially judged
+unusable downstream of a screener: 1 of 8 candidates researched is sampling, not a pipeline stage.
+The operator then pointed out research barely changes, so it can be cached and reused — which
+inverts the arithmetic. 1.5 runs/day becomes a *build rate*: ~30 new names/month, a 90-name
+universe in a quarter, then refresh only. The scarce resource stops being consumed per-trade and
+accumulates as an asset.
+
+**Cache facts, not verdicts.** A verdict bakes in both the data and the criteria applied to it, and
+the criteria here are actively being rebuilt — a cached conclusion cannot be re-examined, only
+re-fetched, which spends the scarce credits again. Facts can be re-synthesised for cents. Two
+layers: `research_facts` keyed by `(source, endpoint, args)` — a response cache, which Tauric's own
+client notably lacks ("no database, no response cache, no TTL; every tool call hits the source") —
+and a cheap, regenerable per-ticker verdict referencing the fact ids it came from.
+
+**Provenance structure borrowed from Tauric**, the one genuinely good piece of engineering in that
+codebase: every datum recorded under an id with `{tool, args, provenance{source, as_of}, inputs[]}`,
+derived values referencing inputs by id to form a DAG. That is the cache key *and* the invalidation
+mechanism — refreshing a filing can mark every conclusion downstream of it stale, which a flat
+citation list cannot do.
+
+**The rule to enforce: every fact carries its own `as_of`, and it propagates to the decision.** Not
+a cache timestamp — the data's timestamp. A 10-Q fetched today still describes last quarter. With
+`research_as_of` on the decision row, `signal_outcomes` can slice performance by research age and
+measure empirically how fast research decays, rather than guessing a TTL. News is deliberately
+never cached: it is the fresh layer, free from Alpaca, and a cached headline is a stale headline.
+
+**Refresh triggers, in order of signal:** a new 10-Q/10-K (Tauric's `known_at` is exactly this),
+earnings reported, price moved >~20% since research, age as a backstop, manual.
+
+**Blocking prerequisite, found while costing this out.** `snapshot-writer.ts:304` calls
+`getStockBarsFor(symbol, ...)` **once per symbol, in a loop, every 5 minutes**, each pulling 420
+days and keeping 210 — then storing all of it as JSONB. At 5 symbols that is ~8 MB/day; at 100 it
+is ~156 MB/day, which refills a 500 MB database in **three days** even with migration 007's 3-day
+retention. So the watchlist cannot grow until daily bars are fetched once per day and the
+5-minute write carries only the latest price. The screen needs exactly what that split produces,
+so they are one project.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
