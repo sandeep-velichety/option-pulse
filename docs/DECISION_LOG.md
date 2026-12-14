@@ -1356,6 +1356,57 @@ retention. So the watchlist cannot grow until daily bars are fetched once per da
 5-minute write carries only the latest price. The screen needs exactly what that split produces,
 so they are one project.
 
+### 2026-12-14 (cont'd) — `packages/screen`: the first deterministic candidate generator
+
+Five setups ported from day-trader-skill (MIT; the rules live in Python, so the thresholds are
+facts and reimplementing them carries no licence obligation). 34 tests, pure functions over daily
+closes, no I/O.
+
+**What this changes.** Until now the only thing selecting stocks was an LLM reading a snapshot and
+naming one — which cannot be replayed, since the model may answer differently tomorrow on
+identical data, and therefore can never be backtested, scored or retired. `breakout_20d` either
+fired or it did not, on data replayable for a decade. This is the first thing in the system that
+is a *strategy* rather than a prompt.
+
+**What it is not.** These are candidate generators, not believed edges. The ORB evidence is poor
+(authors' own unfiltered result Sharpe 0.48 against the S&P's 0.78; 0 of 225 pre-registered cells
+passed after costs) and day-trader's own worked example is −0.062R over 59 sessions. The header of
+`setups.ts` says so, so nobody reads a firing setup as a recommendation.
+
+**Faithfully transcribed, with the subtleties that are easy to get wrong:**
+- `breakout_20d` compares against the PRIOR 20 closes, excluding today — otherwise today is its
+  own high and nothing could ever fire. Strictly above, per source: equal does not fire.
+- `bull_flag` measures the run over the ten sessions **ending five sessions ago**, not the last
+  ten, and divides the five-day range by the LAST close. A run-up in the final five sessions is
+  not a flag, because the pause has not happened yet.
+- `reclaim_ma20` compares each close against **its own** trailing SMA, so yesterday uses
+  yesterday's. It is a cross, not a state: a name already above does not fire.
+- `oversold_bounce` requires yesterday oversold AND an up close today; a name still falling while
+  oversold gets the plain `oversold` tag.
+- RSI is **Wilder-smoothed**, not a simple mean, and the series is returned whole so
+  `oversold_bounce` reads yesterday's value rather than recomputing on a shifted window — a
+  classic off-by-one.
+
+**One DEVIATION, marked in code:** day-trader filters on share volume (`--min-volume 1000000`);
+this uses dollar volume ($5m ADV). A million shares of a $5 stock and a million of a $500 stock
+are not comparable liquidity, and the sizer works in dollars.
+
+**A test I wrote wrong and had to fix**, recorded because the correction is the interesting part. I
+asserted RSI > 0 on a series of flat closes ending in one large drop. With no gains anywhere in
+the window, **0 is the correct answer** — the test was wrong, not the code. Replaced with one that
+actually distinguishes Wilder from a simple N-period mean: the smoothed average decays
+geometrically and never fully forgets, so two series identical over their last 20 bars but
+different before that must give different readings, where a simple mean would give the same. The
+RSI-0 case is now pinned explicitly so nobody "fixes" it later.
+
+Thresholds are exported as named pre-registered constants with a test asserting their published
+values, so changing one is visibly a new variant that must count toward the deflated-Sharpe
+penalty in a backtest.
+
+**Still unwired**, and gated on the same prerequisite: nothing calls `screenUniverse` yet, because
+a screen over a few hundred names needs the daily-bars split first. 332 tests passing, typecheck
+clean.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
@@ -1382,6 +1433,7 @@ Database: Supabase Pro, Supavisor session-mode pooling.
 | Crypto exits & cost-averaging | **Code done, dry-run** — `CRYPTO_EXIT_DRY_RUN` / `CRYPTO_AVERAGING_DRY_RUN` default `true`; nothing exits until deliberately flipped |
 | Expert-signal feed (manual paste) | **Built and pushed, unproven** — 26 tests against a stubbed model, never run against a live one; migration 003 not applied |
 | Morning brief (`packages/brief` + migration 006) | **Logic + schema complete, tested (31 tests), unwired** — no 08:00 cron, no narrative call, no `/brief` route. Alpaca's own news API closes the stock-news gap on existing credentials |
+| Screening (`packages/screen`) | **Code complete, tested (34 tests), unwired** — five day-trader setups as pure functions over daily closes. Candidate generators, not believed edges; needs the daily-bars split before it can run over a real universe |
 | Regime scoring (`packages/regime`) | **Code complete, tested (44 tests), UNVALIDATED and unwired** — `macro-regime-v1` (bonds/credit/VIX) and `geopolitical-regime-v1` (Fed GPR index). Emit size multipliers, not trades. No backtest harness yet, so no evidence either way |
 | Stock risk strategy (+30% / -20% + averaging escape) | **Wired and deployed, DRY RUN** — `runStockExits` runs at the start of every stock cycle; managed exits route through Alpaca's close-position endpoint so bracket legs are cancelled. Set `STOCK_EXIT_DRY_RUN=false` to arm |
 | Evaluation layer (`packages/eval` + migration 005) | **Code complete, tested (47 tests), unapplied** — cost model, refusing-verdict scorer, failure taxonomy, `signal_outcomes` ledger |
