@@ -60,7 +60,7 @@ console.log('Read-only diagnosis. No statement in this script writes.');
 await q('who am I', `SELECT current_user, now() AT TIME ZONE 'America/New_York' AS et_now`);
 
 const EXPECTED = ['post_mortems', 'expert_signals', 'signal_inbox', 'expert_roster',
-                  'signal_outcomes', 'morning_briefs', 'news_items'];
+                  'signal_outcomes', 'morning_briefs', 'news_items', 'daily_bars'];
 const present = await q('migrations landed? (expected tables from 002-006)',
   `SELECT t.name AS table_name,
           EXISTS (SELECT 1 FROM pg_tables p WHERE p.schemaname='public' AND p.tablename=t.name) AS exists
@@ -97,6 +97,49 @@ await q('snapshot freshness',
   `SELECT asset_class, max(created_at) AS newest,
           round(extract(epoch from (now() - max(created_at)))/60) AS minutes_old
      FROM market_snapshots GROUP BY 1`);
+
+// --- is each moving part actually producing anything? ----------------------------------------
+// A green migration list says the plumbing EXISTS. These say it RUNS. The 2026-11-20 entry is the
+// reason for the distinction: the council looked healthy for days while every stock intent failed
+// downstream, because nobody was checking the thing at the end of the pipe.
+await q('pipeline: is each part producing?', `
+  SELECT 'strategies (control-plane boot)' AS part,
+         count(*)::text AS n,
+         CASE WHEN count(*) >= 1 THEN 'ok' ELSE 'EMPTY -> decisions cannot be journalled (FK)' END AS status
+    FROM strategies
+  UNION ALL
+  SELECT 'daily_bars (execution, 16:30 ET + boot)', count(*)::text,
+         CASE WHEN count(*) > 0 THEN 'ok' ELSE 'EMPTY -> snapshots will throw "no cached bars"' END
+    FROM daily_bars
+  UNION ALL
+  SELECT 'market_snapshots (execution, every 5m)', count(*)::text,
+         CASE WHEN max(created_at) > now() - interval '30 minutes' THEN 'ok'
+              WHEN count(*) = 0 THEN 'EMPTY -> execution is not running'
+              ELSE 'STALE -> newest is ' || max(created_at)::text END
+    FROM market_snapshots
+  UNION ALL
+  SELECT 'news_items (execution, 07:40 ET)', count(*)::text,
+         CASE WHEN count(*) > 0 THEN 'ok' ELSE 'empty -> brief will warn; check the news tier' END
+    FROM news_items
+  UNION ALL
+  SELECT 'morning_briefs (control-plane-brief, 12:00 UTC)', count(*)::text,
+         CASE WHEN count(*) > 0 THEN 'ok' ELSE 'empty -> service created and secrets set?' END
+    FROM morning_briefs
+  UNION ALL
+  SELECT 'signal_outcomes (control-plane, every cycle)', count(*)::text,
+         CASE WHEN count(*) > 0 THEN 'ok' ELSE 'empty -> expected until a position CLOSES' END
+    FROM signal_outcomes
+`);
+
+await q('daily_bars coverage per symbol', `
+  SELECT symbol, count(*) AS bars, min(bar_date) AS oldest, max(bar_date) AS newest
+    FROM daily_bars GROUP BY symbol ORDER BY symbol`);
+
+await q('scored outcomes, most recent', `
+  SELECT underlying, direction, qty, entry_price, exit_price,
+         pnl_paper_usd, pnl_costed_usd, benchmark_buyhold_pnl_usd, failure_class
+    FROM signal_outcomes WHERE exit_at IS NOT NULL
+   ORDER BY exit_at DESC LIMIT 10`);
 
 await q('spend, last 5 days',
   `SELECT date_trunc('day', created_at)::date AS day, count(*) AS llm_calls,
