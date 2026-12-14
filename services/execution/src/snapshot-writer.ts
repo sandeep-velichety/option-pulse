@@ -5,7 +5,7 @@ import type { MacroContext } from '@trading-council/contracts';
 import { alpaca } from './alpaca.js';
 import { reportIfAlpacaAuth } from './alpaca-auth.js';
 import { pool } from './db.js';
-import { loadBars, syncDailyBars, KEEP_BARS } from './bars-cache.js';
+import { loadBars, syncSymbolBars, KEEP_BARS } from './bars-cache.js';
 import {
   ma,
   atr14,
@@ -312,9 +312,18 @@ export async function writeSnapshot(): Promise<void> {
       // closes, so re-downloading 209 settled bars every 5 minutes cost one request per symbol
       // per cycle and ~20 KB of stored JSONB — the two things that kept the watchlist at five
       // names. syncDailyBars refreshes the cache once a day; this only reads it.
-      const bars: Bar[] = await loadBars(symbol, KEEP_BARS);
+      let bars: Bar[] = await loadBars(symbol, KEEP_BARS);
       if (bars.length === 0) {
-        throw new Error(`no cached bars for ${symbol} — has syncDailyBars run? (migration 008)`);
+        // Cache miss. Two ways this happens and both are normal: a fresh deploy whose boot sync
+        // has not finished (the boot snapshot and the boot sync start concurrently and race), or
+        // a symbol newly added to WATCH_SYMBOLS between daily syncs. Fill it on demand and retry
+        // once, so the writer is self-healing rather than dependent on start-up ordering.
+        console.log(`[execution] bars-cache miss for ${symbol}, syncing on demand`);
+        await syncSymbolBars(symbol);
+        bars = await loadBars(symbol, KEEP_BARS);
+      }
+      if (bars.length === 0) {
+        throw new Error(`no bars for ${symbol} after an on-demand sync — is migration 008 applied?`);
       }
 
       const closes = bars.map((b) => b.c);

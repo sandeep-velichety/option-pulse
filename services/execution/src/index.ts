@@ -70,8 +70,12 @@ writeSnapshot().catch((err) => {
 // Crypto snapshot: every 5 minutes, 24/7 (only runs if WATCH_CRYPTO_SYMBOLS is set)
 // Daily bars: refresh the cache once a day, after the close. A daily bar is final once the
 // session ends, so this is the only time it needs fetching — the 5-minute snapshot writer reads
-// the cache. Also runs on boot so a fresh deploy (or a new symbol in WATCH_SYMBOLS) is populated
-// before the next snapshot, which would otherwise fail with "no cached bars".
+// the cache.
+//
+// The boot sync below does NOT guarantee the cache is warm before the first snapshot: the boot
+// snapshot above starts concurrently and neither is awaited. That race is handled where it
+// belongs, in the snapshot writer, which syncs a symbol on demand when the cache misses — that
+// also covers a symbol added to WATCH_SYMBOLS between daily syncs, which reordering would not.
 const watchForBars = (process.env['WATCH_SYMBOLS'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 cron.schedule('30 16 * * 1-5', () => {
   void syncDailyBars(watchForBars);

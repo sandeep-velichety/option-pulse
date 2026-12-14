@@ -1443,6 +1443,14 @@ With migration 007's 3-day retention, a 300-name universe now sits around 200 MB
 exceeding the entire quota in three days. Combined with the fetch change, this is what unblocks
 `packages/screen` running over a real universe rather than five hardcoded names.
 
+**Race condition shipped and fixed same day.** The first deploy logged
+`no cached bars for SPY — has syncDailyBars run?`. Cause: `index.ts` fires the boot snapshot and
+the boot bar-sync **concurrently**, neither awaited, so the snapshot read an empty cache. Fixed in
+the snapshot writer rather than by reordering: on a cache miss it syncs that symbol on demand and
+retries once. Reordering would only have fixed boot, while an on-demand sync also covers a symbol
+added to `WATCH_SYMBOLS` between daily syncs — the writer is now self-healing rather than
+dependent on start-up ordering.
+
 **Deployment order matters:** apply 008 **before** the next `execution` deploy. The snapshot writer
 now reads the cache and throws "no cached bars" per symbol without the table, which degrades
 snapshots until it exists.
