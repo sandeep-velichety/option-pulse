@@ -9,6 +9,7 @@
   "references": [
     { "path": "../../packages/contracts" },
     { "path": "../../packages/sizer" },
-    { "path": "../../packages/brief" }
+    { "path": "../../packages/brief" },
+    { "path": "../../packages/eval" }
   ]
 }

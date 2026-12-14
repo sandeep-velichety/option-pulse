@@ -1449,6 +1449,62 @@ snapshots until it exists.
 
 332 tests passing, typecheck clean.
 
+### 2026-12-14 (cont'd) — The outcome writer: trades finally get scored
+
+`packages/eval` has been 47 tests of measurement machinery with **zero callers** since it was
+built. This wires it. Done now rather than later because the database is freshly empty, so every
+trade from here is measured from the first one instead of accumulating months nobody can evaluate.
+
+**Two blockers found while wiring it, both fixed in migration 009.**
+
+`cp_role` had **no SELECT on `fills` or `orders`** — migration 001 grants those to `exec_role`
+only. The writer has to run in control-plane (`signal_outcomes` is granted to `cp_role`; execution
+has no access to it), so without this it could not see what it was meant to score. SELECT only;
+the explicit REVOKE of UPDATE and DELETE on `fills` from every role stays.
+
+`signal_outcomes.signal_id` was **NOT NULL**, limiting the ledger to signal-driven trades — of
+which there are none, since signals are prompt context and nothing links one to a trade. So the
+table could score nothing at all. `signal_id` is now optional and the row gained `source`
+(`council` / `screen` / `signal` / `manual`), `setup`, `strategy_id`, `research_as_of`,
+`direction`, `held_days` and the entry/exit fill counts. Kept its name rather than renaming:
+a rename would break `trader_scoreboard`, the ops page and the eval package for no behavioural
+gain.
+
+**`packages/eval/positions.ts` — episodes, not fill pairs** (18 tests). `fills` records
+executions; an outcome needs a round trip. A position opens when the running quantity leaves zero
+and closes when it returns, and **everything between belongs to one episode with a
+volume-weighted entry**. This is the case the module exists for: the position manager
+deliberately adds at -20%, and a naive FIFO pairing would split one averaged position into two
+trades and report a loss followed by a win — which is not what happened. A test pins the
+important consequence: bought at 100, added at 80, sold at 94 scores as a **win**, because it is
+a gain against the position even though it is below the original entry.
+
+Also handled, each with a test: out-of-order fills are sorted first (`fills` is written from an
+async trade stream, so arrival order is not chronological, and an out-of-order fill would
+otherwise open an episode before the one that closed the previous position); a position flipping
+straight through zero closes one episode and opens the next rather than recording a negative
+quantity; partial exits leave the position open and unscored; fractional crypto quantities;
+fractional held-days.
+
+**Idempotency.** Outcomes are *derived* by replaying fills, so the same run twice must not write
+the same episode twice. `(underlying, closed_at)` is the natural key — one position per ticker can
+close at one instant — and a unique index on it makes the writer safely re-runnable, which matters
+because it runs every cycle.
+
+**What each row carries:** gross and **costed** P&L (slippage charged on both legs; judge on
+costed, since paper fills sit near the quote and frictions alone flipped published results from
+"beats the market" to "loses to buy-and-hold"), a **buy-and-hold benchmark** over the same ticker,
+notional and window, and a **diagnosis** whose class implies a different fix.
+
+**Two honest gaps, left explicit rather than guessed:** `exitReason` is null because fills do not
+record why a position closed (the exit path puts that on the intent), so `noise_stopout` cannot
+fire on an assumption; and `source` is hardcoded `'council'` because provenance is not yet
+threaded from decision through to fill. Both are plumbing, not judgement calls, and inventing
+values for them would corrupt the only measurement in the system that means anything.
+
+350 tests passing, typecheck clean. **Apply migration 009 before the next control-plane deploy**,
+or the writer logs an error every cycle (harmless — it never throws) and scores nothing.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
@@ -1478,7 +1534,8 @@ Database: Supabase Pro, Supavisor session-mode pooling.
 | Screening (`packages/screen`) | **Code complete, tested (34 tests), unwired** — five day-trader setups as pure functions over daily closes. Candidate generators, not believed edges; needs the daily-bars split before it can run over a real universe |
 | Regime scoring (`packages/regime`) | **Code complete, tested (44 tests), UNVALIDATED and unwired** — `macro-regime-v1` (bonds/credit/VIX) and `geopolitical-regime-v1` (Fed GPR index). Emit size multipliers, not trades. No backtest harness yet, so no evidence either way |
 | Stock risk strategy (+30% / -20% + averaging escape) | **Wired and deployed, DRY RUN** — `runStockExits` runs at the start of every stock cycle; managed exits route through Alpaca's close-position endpoint so bracket legs are cancelled. Set `STOCK_EXIT_DRY_RUN=false` to arm |
-| Evaluation layer (`packages/eval` + migration 005) | **Code complete, tested (47 tests), unapplied** — cost model, refusing-verdict scorer, failure taxonomy, `signal_outcomes` ledger |
+| Evaluation layer (`packages/eval` + migrations 005/009) | **WIRED** — `writeOutcomes` runs every stock cycle, scoring closed positions with costed P&L, benchmark and diagnosis. 65 tests. Needs migration 009 applied |
+| ~~Evaluation layer (unwired)~~ | ~~**Code complete, tested (47 tests), unapplied**~~ — cost model, refusing-verdict scorer, failure taxonomy, `signal_outcomes` ledger |
 | Expert-signal feed (autonomous capture) | **Partially built** — migration 004, `signal-inbox` service and control-plane inbox helpers are code-complete and tested (35 new tests); the inbox processor, cadence rewrite, dynamic watchlist, stock exit path and the Chrome extension itself are **not written**. Nothing deployed |
 | Tier 2 — TimesFM forecaster | **Sidecar + wiring exist, disabled** — `services/forecaster` (Python), `fm_forecast` plumbed through contracts and prompts; off unless `FORECASTER_URL` is set |
 | Tier 2 — Kalshi prediction markets | **Not started** |

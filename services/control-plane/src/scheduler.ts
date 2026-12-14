@@ -10,6 +10,7 @@ import { reportAnthropicAuthFailure } from './auth-alert.js';
 import { parsePositionTickers } from './tickers.js';
 import { runCryptoExits } from './exits.js';
 import { runStockExits } from './stock-exits.js';
+import { writeOutcomes } from './outcome-writer.js';
 import { sendAlert } from '@trading-council/alerts';
 import type { PortfolioState } from '@trading-council/sizer';
 import type { MarketSnapshot } from '@trading-council/contracts';
@@ -275,6 +276,12 @@ export async function runCycle(): Promise<void> {
     await runStockExits(snap.snapshot, snap.snapshotId).catch((err) =>
       cerr('stock', cycleId, 'stock_exits', err),
     );
+
+    // Score anything that closed since the last cycle. Observation only: places no orders, never
+    // throws, so it cannot stop the council. Runs before the council so the scoreboard reflects
+    // every settled trade at the moment a new decision is made.
+    stage = 'outcomes';
+    await writeOutcomes(cycleId);
 
     stage = 'load_portfolio';
     const portfolio = await loadPortfolioState();

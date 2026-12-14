@@ -17,6 +17,7 @@
     "@trading-council/alerts": "*",
     "@trading-council/sizer": "*",
     "@trading-council/brief": "*",
+    "@trading-council/eval": "*",
     "@typesafe-ai/sdk": "^0.6.0",
     "node-cron": "^3.0.3",
     "pg": "^8.12.0",
