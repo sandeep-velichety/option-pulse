@@ -78,6 +78,15 @@ async function main(): Promise<void> {
     if (mode === 'crypto' || mode === 'all') {
       await runCryptoCycle().catch((err) => console.error('[control-plane][crypto] unhandled', err));
     }
+    // RUN_MODE=brief: the morning brief runs as its own Render cron service.
+    //
+    // It MUST be handled here and not only by the node-cron schedule below: with RUN_ONCE=true
+    // this function returns before those schedules are ever registered, so an internal
+    // cron.schedule() is dead code in production. (The long-running `execution` worker is
+    // different — its internal schedules do fire.)
+    if (mode === 'brief') {
+      await runMorningBrief().catch((err) => console.error('[control-plane][brief] unhandled', err));
+    }
     console.log('[control-plane][boot] run complete, exiting');
     await pool.end();
     // A rejected key means every decision failed. Exit non-zero so Render marks this cron run

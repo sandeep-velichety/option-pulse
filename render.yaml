@@ -102,6 +102,61 @@ services:
         value: paper
 
   # Always-on: Alpaca trade stream, 2s intent claim loop, snapshots, EOD reconcile.
+  # Morning brief. A separate cron because control-plane runs with RUN_ONCE=true and exits, so
+  # an internal node-cron schedule inside index.ts would never fire.
+  #
+  # 12:00 UTC = 07:00 EST in winter, 08:00 EDT in summer. Render cron schedules are UTC with no
+  # timezone option, so a fixed hour drifts by one twice a year; 12:00 was chosen over 13:00 so
+  # the brief is never LATER than 08:00 ET, since a pre-market brief arriving near the open is
+  # worth less than one arriving early.
+  - type: cron
+    name: control-plane-brief
+    runtime: docker
+    dockerfilePath: ./Dockerfile.control-plane
+    dockerContext: .
+    schedule: "0 12 * * 1-5"
+    region: virginia
+    plan: starter
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: ANTHROPIC_MODEL
+        value: claude-sonnet-4-6
+      - key: WATCH_SYMBOLS
+        sync: false
+      - key: RUN_ONCE
+        value: "true"
+      - key: RUN_MODE
+        value: brief
+      - key: RESEND_API_KEY
+        sync: false
+      - key: ALERT_WEBHOOK_URL
+        sync: false
+      - key: NODE_ENV
+        value: production
+      - key: APP_MODE
+        value: paper
+
+  # The only public-facing writer in the system. Holds inbox_role (INSERT on signal_inbox and
+  # nothing else -- deliberately no SELECT) and no Alpaca or Anthropic credential.
+  - type: web
+    name: signal-inbox
+    runtime: docker
+    dockerfilePath: ./Dockerfile.signal-inbox
+    dockerContext: .
+    region: virginia
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: INBOX_DATABASE_URL
+        sync: false
+      - key: INBOX_SECRET
+        sync: false
+      - key: NODE_ENV
+        value: production
+
   - type: worker
     name: execution
     runtime: docker

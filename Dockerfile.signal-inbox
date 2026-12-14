@@ -1,0 +1,13 @@
+FROM node:20-alpine
+WORKDIR /app
+
+COPY . .
+
+# signal-inbox depends on no workspace packages — it is deliberately standalone, so a
+# compromise of the one internet-facing service reaches nothing else in the monorepo.
+RUN npm ci && \
+    npm run build --workspace @trading-council/signal-inbox
+
+ENV NODE_ENV=production
+
+CMD ["node", "services/signal-inbox/dist/index.js"]
