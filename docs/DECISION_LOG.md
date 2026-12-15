@@ -1641,6 +1641,58 @@ a data-tier problem rather than a clock problem. The failure was only visible by
 schedules expressed in different timezones, in two different files, one of which cannot express a
 timezone at all.
 
+### 2026-12-15 — Exits fired for the first time, and that exposed why `fills` was always empty
+
+**The exit path worked end to end.** With `CRYPTO_EXIT_DRY_RUN=false` (verified as the exact
+5-character string before arming — a trailing character would have silently left it dry):
+
+```
+exit intent written: BTC/USD sell qty=0.061795851 reason=stop_loss
+  price 44168.485 is -47.27% below avg cost 83764.91 (stop at -20.00%)
+exit intent written: ETH/USD sell qty=0.448402394 reason=stop_loss
+  price 1379.253 is -37.76% below avg cost 2215.86 (stop at -20.00%)
+order-submitter: submitted BTC/USD sell x0.06179585 — alpaca_order_id=95b0452e...
+order-submitter: submitted ETH/USD sell x0.44840239 — alpaca_order_id=4d0e3a3a...
+```
+
+Council -> intent -> claim -> Alpaca, with real order ids. The sleeve had been frozen since
+2026-11-13; these were the original underwater positions, which survived the database reset because
+the reset truncated `positions_snapshot` but never touched the broker — Alpaca still held them, and
+`execution` repopulated the table from the authoritative fetch.
+
+**And immediately behind it, the bug that mattered more:**
+
+```
+fill-writer: order not found for client_order_id=9d13a88b-..., ignoring (non-council order)
+```
+
+`order-submitter` never sent `clientOrderId` to Alpaca, so Alpaca generated its own. The `orders`
+row stores OURS (`intent.client_order_id`), `fill-writer` matches an incoming fill against that
+column, and the two could never match — so **every fill for every council order has been silently
+discarded since the system was built.** That explains an anomaly nobody had chased: positions and
+NAV were present (written by the authoritative position fetch and EOD reconciliation) while `fills`
+stayed empty.
+
+The consequences reach further than they first appear. No `fills` means no post-mortems — and the
+outcome writer wired yesterday reads `fills`, so **it would have scored nothing, ever**, while
+logging a cheerful `episodes: 0, written: 0` each cycle. The measurement layer this whole rebuild
+was for would have been structurally incapable of measuring anything, and the failure would have
+looked exactly like "no trades have closed yet".
+
+Fixed by passing `clientOrderId: intent.client_order_id` on both the crypto `market()` and the
+stock `bracket()` calls.
+
+**One gap remains, documented at the call site rather than left silent.** The stock managed-exit
+path uses Alpaca's close-position endpoint, which accepts no `clientOrderId`, so its fills will
+still be discarded. The position does close and reconciliation notices, but no `fills` row is
+written and the trade cannot be scored. That path is unreachable while `STOCK_EXIT_DRY_RUN` is
+true; before arming it, replace the call with: list the symbol's open orders, cancel the bracket
+legs, then submit a plain market sell carrying `clientOrderId`.
+
+**Also observed:** alerts fired for both exits and went nowhere —
+`RESEND_API_KEY and ALERT_WEBHOOK_URL not set — alert logged`. Two stop-losses on a live account is
+exactly the event that should reach a human.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

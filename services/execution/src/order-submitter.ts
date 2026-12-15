@@ -68,6 +68,16 @@ export async function submitOrder(
         `[execution] order-submitter: managed exit ${intent.ticker} qty=${orderQty} reason=${exitReason} ` +
           `— closing position (cancels any open bracket legs)`,
       );
+      // KNOWN GAP: the close-position endpoint takes no clientOrderId, so Alpaca assigns its own
+      // and the resulting fill will NOT match `orders.client_order_id` — fill-writer will discard
+      // it as "non-council", exactly as it did for crypto before clientOrderId was threaded
+      // through. The position does close and reconciliation still picks it up, but no `fills` row
+      // is written, so the outcome writer cannot score the trade.
+      //
+      // This path is unreachable while STOCK_EXIT_DRY_RUN is true. FIX BEFORE ARMING IT: list the
+      // symbol's open orders, cancel the bracket legs individually, then submit a plain market
+      // sell carrying clientOrderId. Two extra calls, but it keeps the fill matchable, which is
+      // the only reason the measurement layer sees anything at all.
       order = await alpaca.trading.positions.deleteOpenPosition({
         symbolOrAssetId: intent.ticker,
         qty: orderQty,
@@ -79,11 +89,19 @@ export async function submitOrder(
           side: intent.side,
           qty: Number(intent.qty),
           timeInForce: 'gtc', // 'day' is invalid for crypto on Alpaca
+          // MUST be set, or Alpaca generates its own id and every fill for this order is
+          // dropped. fill-writer matches an incoming fill to `orders.client_order_id`, which
+          // stores OUR id; without echoing it to Alpaca the two never match and the fill is
+          // discarded as "non-council". That silently empties `fills`, and with it post-mortems
+          // and every row the outcome writer would ever score.
+          clientOrderId: intent.client_order_id,
         })
       : await alpaca.trading.orders.bracket({
           symbol: intent.ticker,
           side: intent.side,
           qty: orderQty,
+          // See the note on the crypto branch: without this, fills are never matched.
+          clientOrderId: intent.client_order_id,
           ...(intent.order_type === 'limit' && intent.limit_price != null
             ? { limitPrice: Math.round(Number(intent.limit_price) * 100) / 100 }
             : {}),
