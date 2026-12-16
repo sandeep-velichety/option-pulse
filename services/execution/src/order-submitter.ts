@@ -68,19 +68,43 @@ export async function submitOrder(
         `[execution] order-submitter: managed exit ${intent.ticker} qty=${orderQty} reason=${exitReason} ` +
           `— closing position (cancels any open bracket legs)`,
       );
-      // KNOWN GAP: the close-position endpoint takes no clientOrderId, so Alpaca assigns its own
-      // and the resulting fill will NOT match `orders.client_order_id` — fill-writer will discard
-      // it as "non-council", exactly as it did for crypto before clientOrderId was threaded
-      // through. The position does close and reconciliation still picks it up, but no `fills` row
-      // is written, so the outcome writer cannot score the trade.
+      // A managed stock exit is cancel-then-sell, NOT Alpaca's close-position endpoint.
       //
-      // This path is unreachable while STOCK_EXIT_DRY_RUN is true. FIX BEFORE ARMING IT: list the
-      // symbol's open orders, cancel the bracket legs individually, then submit a plain market
-      // sell carrying clientOrderId. Two extra calls, but it keeps the fill matchable, which is
-      // the only reason the measurement layer sees anything at all.
-      order = await alpaca.trading.positions.deleteOpenPosition({
-        symbolOrAssetId: intent.ticker,
+      // close-position would be one call and does cancel the bracket legs for you, but it accepts
+      // no `clientOrderId`, so Alpaca assigns its own and the resulting fill never matches
+      // `orders.client_order_id` — fill-writer discards it as "non-council". That is exactly the
+      // bug that left `fills` empty for the entire life of this system, and it would have left the
+      // outcome writer unable to score a single stock exit.
+      //
+      // So: cancel the symbol's open orders (the entry's bracket legs, which would otherwise
+      // compete with or reject this sell), then submit a plain market sell carrying our own id.
+      const openOrders = await alpaca.trading.orders.getAllOrders({
+        status: 'open',
+        symbols: [intent.ticker],
+        limit: 50,
+      });
+      for (const o of openOrders) {
+        // `id` is optional on the SDK's Order type; skip anything without one rather than
+        // sending `undefined` as an order id.
+        if (!o.id) continue;
+        try {
+          await alpaca.trading.orders.deleteOrderByOrderID({ orderId: o.id });
+          console.log(`[execution] order-submitter: cancelled ${intent.ticker} leg ${o.id}`);
+        } catch (err) {
+          // A leg that already filled or expired cannot be cancelled, and that is fine — the
+          // point is only that no live leg competes with the sell below.
+          console.warn(
+            `[execution] order-submitter: could not cancel ${o.id}: ` +
+              `${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      order = await alpaca.trading.orders.market({
+        symbol: intent.ticker,
+        side: 'sell',
         qty: orderQty,
+        timeInForce: 'day',
+        clientOrderId: intent.client_order_id,
       });
     } else {
     order = isCrypto

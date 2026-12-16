@@ -1682,12 +1682,14 @@ looked exactly like "no trades have closed yet".
 Fixed by passing `clientOrderId: intent.client_order_id` on both the crypto `market()` and the
 stock `bracket()` calls.
 
-**One gap remains, documented at the call site rather than left silent.** The stock managed-exit
-path uses Alpaca's close-position endpoint, which accepts no `clientOrderId`, so its fills will
-still be discarded. The position does close and reconciliation notices, but no `fills` row is
-written and the trade cannot be scored. That path is unreachable while `STOCK_EXIT_DRY_RUN` is
-true; before arming it, replace the call with: list the symbol's open orders, cancel the bracket
-legs, then submit a plain market sell carrying `clientOrderId`.
+**The stock managed-exit gap was closed the same session.** That path used Alpaca's close-position
+endpoint, which accepts no `clientOrderId` — so its fills would have been discarded by the very bug
+just fixed, leaving the outcome writer unable to score a single stock exit. Replaced with
+cancel-then-sell: list the symbol's open orders, cancel the entry's bracket legs individually
+(which would otherwise compete with or reject the sell), then submit a plain market sell carrying
+our own id. Two extra API calls to keep the fill matchable, which is the only reason the
+measurement layer sees anything. A leg that already filled or expired cannot be cancelled and that
+is tolerated — the point is only that no live leg competes with the sell.
 
 **Also observed:** alerts fired for both exits and went nowhere —
 `RESEND_API_KEY and ALERT_WEBHOOK_URL not set — alert logged`. Two stop-losses on a live account is
