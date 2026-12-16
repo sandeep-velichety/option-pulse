@@ -235,10 +235,30 @@ describe("STOCK_MANAGE_CONFIG — the -20% branch", () => {
     ...over,
   });
 
-  it("takes profit at +30%", () => {
+  it("does NOT cap a winner at +30% — the trail lets it run", () => {
+    // Changed deliberately: a flat target exits whether the move is exhausted or still running,
+    // which caps the trades that pay for the losers. Above trailActivate the trail governs, and a
+    // position sitting at its high is held.
     const r = managePosition(pos(130), cfg);
+    expect(r.action).toBe("hold");
+  });
+
+  it("exits a winner once it gives back a third of the peak gain", () => {
+    // Peaked at +40% (high 140), now +25%: gave back 15 of 40 points, past the third.
+    const r = managePosition(pos(125, { highestSinceEntry: 140 }), cfg);
     expect(r.action).toBe("exit");
-    expect(r.reason).toBe("take_profit");
+    expect(r.reason).toBe("trailing_stop");
+    expect(r.detail).toContain("gave back");
+  });
+
+  it("holds a winner that has barely pulled back from its high", () => {
+    const r = managePosition(pos(138, { highestSinceEntry: 140 }), cfg);
+    expect(r.action).toBe("hold");
+  });
+
+  it("does not trail a position that never reached the activation level", () => {
+    const r = managePosition(pos(104, { highestSinceEntry: 110 }), cfg);
+    expect(r.reason).not.toBe("trailing_stop");
   });
 
   it("does not take profit at +25%", () => {
@@ -377,10 +397,23 @@ describe("STOCK_MANAGE_CONFIG — escaping after an add", () => {
     expect(r.reason).not.toBe("loss_reduction");
   });
 
-  it("still honours the +30% target if the position runs that far", () => {
-    const r = managePosition(averaged(92.3 * 1.31), cfg);
-    expect(r.action).toBe("exit");
-    expect(r.reason).toBe("take_profit");
+  it("does not time-exit a winner whose trail is still active", () => {
+    // defaultMaxHoldDays is 14 for a winner against 45 for a loser — backwards for maximising
+    // winners. A trailing position has an objective reason to still be open, so the calendar
+    // does not get to close it.
+    const r = managePosition(averaged(92.3 * 1.31, {
+      highestSinceEntry: 92.3 * 1.31,
+      openedAt: new Date('2026-10-01T15:00:00Z'), // ~65 days, far past every limit
+    }), cfg);
+    expect(r.reason).not.toBe("time_exit");
+  });
+
+  it("lets an AVERAGED position run too, rather than exiting at +2%", () => {
+    // recovery is an escape mechanism; past the trail activation the position is winning, not
+    // escaping. Without the ceiling an averaged position would exit at +2% however far it ran.
+    const r = managePosition(averaged(92.3 * 1.31, { highestSinceEntry: 92.3 * 1.31 }), cfg);
+    expect(r.reason).not.toBe("recovery");
+    expect(r.action).toBe("hold");
   });
 
   it("stops out on the tighter ladder-exhausted stop, since there is no second add to rely on", () => {
@@ -388,5 +421,71 @@ describe("STOCK_MANAGE_CONFIG — escaping after an add", () => {
     const r = managePosition(averaged(59), cfg);
     expect(r.action).toBe("exit");
     expect(r.reason).toBe("stop_loss");
+  });
+});
+
+describe("STOCK_MANAGE_CONFIG — break-even escape", () => {
+  const cfg = STOCK_MANAGE_CONFIG;
+  const now = new Date("2026-12-05T15:00:00Z");
+
+  const underwater = (last: number, over: Partial<ManageInput> = {}): ManageInput => ({
+    entryPrice: 100,
+    lastPrice: last,
+    qty: 20,
+    navUsd: 100_000,
+    haltLevel: 0,
+    drawdownFraction: 0,
+    dailyPnlUsd: 0,
+    adds: 0,
+    lastAddPrice: null,
+    prevClose: last,
+    volumeZ: 0,
+    recentCloses: [96, 94, 92, 90, 89, 91, 93],
+    openedAt: new Date("2026-12-01T15:00:00Z"),
+    now,
+    // Fell to 88 (-12%), the drawdown that makes an escape meaningful.
+    lowestSinceEntry: 88,
+    ...over,
+  });
+
+  it("escapes at break-even plus the cost buffer after a meaningful drawdown", () => {
+    const r = managePosition(underwater(102.5), cfg);
+    expect(r.action).toBe("exit");
+    expect(r.reason).toBe("breakeven_escape");
+    expect(r.detail).toContain("underwater");
+  });
+
+  it("does NOT escape below the buffer — break-even must clear the round trip", () => {
+    // +1% does not cover a round trip; exiting there books a loss and calls it flat.
+    expect(managePosition(underwater(101), cfg).reason).not.toBe("breakeven_escape");
+  });
+
+  it("does not escape a position that was never meaningfully underwater", () => {
+    // Dipped only 3%: an ordinary wobble, not a loss being recovered. Escaping every such
+    // position at +2% would close healthy trades constantly.
+    const r = managePosition(underwater(102.5, { lowestSinceEntry: 97, recentCloses: [99, 98, 97, 98, 99, 100, 101] }), cfg);
+    expect(r.reason).not.toBe("breakeven_escape");
+  });
+
+  it("holds a position still underwater — there is nothing to escape to yet", () => {
+    expect(managePosition(underwater(94), cfg).action).toBe("hold");
+  });
+
+  it("yields to the trail once the position is a genuine winner", () => {
+    // +20% is past trailActivate, so this is winning rather than escaping.
+    const r = managePosition(underwater(120, { highestSinceEntry: 120 }), cfg);
+    expect(r.reason).not.toBe("breakeven_escape");
+  });
+
+  it("falls back to the recentCloses window when no excursion is supplied", () => {
+    // Approximate rather than silently not firing: the window low of 89 is -11%.
+    const r = managePosition(underwater(102.5, { lowestSinceEntry: null }), cfg);
+    expect(r.reason).toBe("breakeven_escape");
+  });
+
+  it("is disabled for crypto, so existing behaviour is untouched", () => {
+    expect(managePosition(underwater(102.5), DEFAULT_MANAGE_CONFIG).reason).not.toBe("breakeven_escape");
+    expect(DEFAULT_MANAGE_CONFIG.breakevenEscapeAfterDrawdown).toBeNull();
+    expect(DEFAULT_MANAGE_CONFIG.trailActivate).toBeNull();
   });
 });

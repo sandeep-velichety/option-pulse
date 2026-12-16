@@ -24,7 +24,11 @@ export type ManageReason =
   | "time_exit"
   | "averaging_add"
   /** At the decision point, the evidence says the fall is not over: take the loss now. */
-  | "no_recovery_expected";
+  | "no_recovery_expected"
+  /** Was meaningfully underwater and has climbed back to break-even: get out whole. */
+  | "breakeven_escape"
+  /** A winner that has given back part of its peak gain. Lets it run instead of a flat target. */
+  | "trailing_stop";
 
 export interface ManageConfig {
   // --- averaging ladder ---
@@ -48,6 +52,39 @@ export interface ManageConfig {
   maxLossNavFraction: number; // hard stop: unrealised loss on the position, as a fraction of NAV
   hardStopFraction: number; // price stop while the ladder still has rungs: this far below the reference
   finalStopFraction: number; // tighter stop once the ladder is used up (no more averaging to rely on)
+  /**
+   * BREAK-EVEN ESCAPE — minimise a loss that is already recovering.
+   *
+   * Between 0% and the -20% decision point the manager used to do nothing: a position that fell
+   * 13%, clawed back to +1%, and then rolled over again would give the whole recovery back while
+   * waiting for a +30% target that may never come. A position that has been meaningfully
+   * underwater and returns to break-even is a chance to get out whole, and taking it is worth
+   * more than the tail of a target it is statistically unlikely to reach.
+   *
+   * Only applies once the position has been at least `breakevenEscapeAfterDrawdown` underwater —
+   * otherwise every ordinary wobble would close a healthy position at +1%.
+   * null disables it.
+   */
+  breakevenEscapeAfterDrawdown: number | null;
+  /** Exit at avg cost times (1 + this). Must clear round-trip costs, or "break-even" is a loss. */
+  breakevenEscapeBuffer: number;
+
+  /**
+   * TRAILING STOP — maximise a winner instead of capping it.
+   *
+   * A flat take-profit exits at +30% whether the move is exhausted or still running, which caps
+   * exactly the trades that pay for the losers. Once a position is up `trailActivate`, the trail
+   * governs instead: it exits only after giving back `trailGiveBack` of the PEAK gain, so a
+   * position that runs to +80% is held, and one that runs to +40% and fades to +27% is closed.
+   *
+   * When enabled the flat take-profit is SKIPPED above the activation level — otherwise it would
+   * fire first and the trail could never engage.
+   * null disables it, restoring the flat target.
+   */
+  trailActivate: number | null;
+  /** Fraction of the peak gain surrendered before exiting. 0.33 exits after giving back a third. */
+  trailGiveBack: number;
+
   /**
    * The decision point. When the position is this far below average cost AND the add is declined
    * by BEARISH evidence (still making new lows, sell-off accelerating, distribution volume,
@@ -88,6 +125,10 @@ export const DEFAULT_MANAGE_CONFIG: ManageConfig = {
   maxLossNavFraction: 0.03,
   hardStopFraction: 0.2,
   finalStopFraction: 0.1,
+  breakevenEscapeAfterDrawdown: null,
+  breakevenEscapeBuffer: 0.01,
+  trailActivate: null,
+  trailGiveBack: 0.33,
   exitOnBearishBlockAtLossFraction: null,
   underwaterMaxHoldDays: 45,
   defaultMaxHoldDays: 14,
@@ -127,6 +168,14 @@ export const STOCK_MANAGE_CONFIG: ManageConfig = {
   maxTakeProfitFraction: 0.30,
   addStepFraction: 0.20,
   maxAdds: 1,
+  // Minimise losses: once a position has been 8% underwater, take break-even plus enough to
+  // cover the round trip rather than holding out for the target.
+  breakevenEscapeAfterDrawdown: 0.08,
+  breakevenEscapeBuffer: 0.02,
+  // Maximise winners: start trailing at +15%, exit after giving back a third of the peak gain.
+  // Above +15% the flat +30% target no longer applies, so a runner is not capped.
+  trailActivate: 0.15,
+  trailGiveBack: 0.33,
   exitOnBearishBlockAtLossFraction: 0.20,
   maxReboundToBreakeven: 0.16,
   // After an add, escape rather than hold out for the +30% target. The point of averaging is to
@@ -169,6 +218,15 @@ export interface ManageInput {
   volumeZ?: number | null;
   /** Daily closes oldest → newest; the last element may be today's partial bar. */
   recentCloses?: ReadonlyArray<number>;
+  /**
+   * Lowest and highest price seen SINCE ENTRY. Both optional: when absent they fall back to the
+   * `recentCloses` window, which is an approximation — that window may not reach back to entry,
+   * so a long-held position's true excursion can be understated. Supplying them explicitly is
+   * better, and the fallback is there so the mechanisms still work rather than silently not
+   * firing when the caller has no excursion tracking yet.
+   */
+  lowestSinceEntry?: number | null;
+  highestSinceEntry?: number | null;
   now: Date;
 }
 
@@ -208,7 +266,38 @@ export function managePosition(
   const adds = Math.max(0, i.adds);
   const refPrice = ok(i.lastAddPrice) ? i.lastAddPrice : avg;
 
-  // 1. Take profit.
+  // Excursions since entry. Fall back to the recentCloses window when the caller has no explicit
+  // tracking — approximate, and noted as such in ManageInput.
+  const closesWindow = i.recentCloses ?? [];
+  const lowSince = ok(i.lowestSinceEntry)
+    ? i.lowestSinceEntry
+    : (closesWindow.length > 0 ? Math.min(...closesWindow, last) : last);
+  const highSince = ok(i.highestSinceEntry)
+    ? i.highestSinceEntry
+    : (closesWindow.length > 0 ? Math.max(...closesWindow, last) : last);
+  const worstDrawdown = 1 - lowSince / avg;   // positive when it has been underwater
+  const peakGain = highSince / avg - 1;       // positive when it has been in profit
+
+  // 1. TRAILING STOP — maximise a winner. Checked BEFORE take profit, and it suppresses the flat
+  //    target above the activation level: otherwise the target fires first and the trail can
+  //    never engage, which is exactly the capping behaviour this exists to remove.
+  const trailOn = cfg.trailActivate !== null && peakGain >= cfg.trailActivate;
+  if (trailOn) {
+    const giveBack = peakGain * cfg.trailGiveBack;
+    const trailFloor = avg * (1 + peakGain - giveBack);
+    if (last <= trailFloor) {
+      return {
+        action: "exit",
+        reason: "trailing_stop",
+        detail:
+          `peaked at ${pct(peakGain)} vs avg cost ${avg.toFixed(2)}, now ${pct(vsAvg)} — gave back ` +
+          `${pct(cfg.trailGiveBack)} of the gain (trail floor ${trailFloor.toFixed(2)})`,
+        blockers: none,
+      };
+    }
+  }
+
+  // 2. Take profit — skipped while the trail is governing, so a runner is not capped.
   const tpFrac = clamp(
     ok(i.intentTakeProfitPrice) && i.intentTakeProfitPrice > avg
       ? i.intentTakeProfitPrice / avg - 1
@@ -216,16 +305,53 @@ export function managePosition(
     cfg.minTakeProfitFraction,
     cfg.maxTakeProfitFraction,
   );
-  if (last >= avg * (1 + tpFrac)) {
+  if (!trailOn && last >= avg * (1 + tpFrac)) {
     return { action: "exit", reason: "take_profit", detail: `price ${last} is ${pct(vsAvg)} vs avg cost ${avg.toFixed(2)} (target +${pct(tpFrac)})`, blockers: none };
   }
 
-  // 2. Recovery: after an add the break-even is lower, so a smaller bounce gets us out.
-  if (adds > 0 && last >= avg * (1 + cfg.recoveryProfitFraction)) {
+  // 4. Recovery: after an add the break-even is lower, so a smaller bounce gets us out.
+  //
+  // Bounded above by the trail activation for the same reason as the break-even escape below:
+  // recovery is an ESCAPE mechanism, and a position that has run well past the lowered average is
+  // no longer escaping, it is winning. Without the ceiling an averaged position exits at +2%
+  // however far it runs, which caps exactly the trades that pay for the losers.
+  if (
+    adds > 0 &&
+    last >= avg * (1 + cfg.recoveryProfitFraction) &&
+    vsAvg < (cfg.trailActivate ?? Infinity)
+  ) {
     return { action: "exit", reason: "recovery", detail: `recovered to ${pct(vsAvg)} vs LOWERED avg cost ${avg.toFixed(2)} after ${adds} add(s) — selling below the original entry for a profit`, blockers: none };
   }
 
-  // 3. Loss reduction: a stalled recovery — take the smaller loss rather than wait.
+  // 5. BREAK-EVEN ESCAPE — minimise a loss that is already recovering.
+  //
+  // A position that fell far enough to matter and has climbed back to break-even gets out WHOLE,
+  // rather than holding for a target it is unlikely to reach and risking the recovery being given
+  // back. This closes the gap between 0% and the -20% decision point, where the manager used to
+  // do nothing at all.
+  //
+  // Bounded ABOVE as well as below, which the first version was not: without a ceiling it fired
+  // on every profitable exit of a position that had ever dipped, mislabelling a +30% win as an
+  // "escape" and pre-empting both take_profit and recovery. Above the trail activation the
+  // position is a winner and the trail governs; this band is only the near-break-even zone.
+  if (
+    cfg.breakevenEscapeAfterDrawdown !== null &&
+    worstDrawdown >= cfg.breakevenEscapeAfterDrawdown &&
+    last >= avg * (1 + cfg.breakevenEscapeBuffer) &&
+    vsAvg < (cfg.trailActivate ?? cfg.takeProfitFraction)
+  ) {
+    return {
+      action: "exit",
+      reason: "breakeven_escape",
+      detail:
+        `was ${pct(-worstDrawdown)} underwater (low ${lowSince.toFixed(2)}) and has recovered to ` +
+        `${pct(vsAvg)} vs avg cost ${avg.toFixed(2)} — taking break-even plus ` +
+        `${pct(cfg.breakevenEscapeBuffer)} rather than holding for the target`,
+      blockers: none,
+    };
+  }
+
+  // 6. Loss reduction: a stalled recovery — take the smaller loss rather than wait.
   if (adds > 0 && i.lastAddAt instanceof Date) {
     const sinceAdd = (now.getTime() - i.lastAddAt.getTime()) / 86_400_000;
     if (sinceAdd >= cfg.stallDays && last >= avg * (1 - cfg.lossReductionFraction)) {
@@ -233,7 +359,7 @@ export function managePosition(
     }
   }
 
-  // 4. Hard stops.
+  // 7. Hard stops.
   if (nav > 0 && lossUsd >= cfg.maxLossNavFraction * nav) {
     return { action: "exit", reason: "stop_loss", detail: `unrealised loss $${lossUsd.toFixed(0)} >= ${pct(cfg.maxLossNavFraction)} of NAV ($${(cfg.maxLossNavFraction * nav).toFixed(0)})`, blockers: none };
   }
@@ -246,8 +372,16 @@ export function managePosition(
     return { action: "exit", reason: "stop_loss", detail: `price ${last} is ${pct(last / refPrice - 1)} below the ${ok(i.lastAddPrice) ? "last add" : "average cost"} ${refPrice.toFixed(2)} (stop at -${pct(stopFrac)}${adds >= cfg.maxAdds ? ", ladder exhausted" : ""})`, blockers: none };
   }
 
-  // 5. Time exit. A loser gets a long leash (it is being averaged); a winner follows the thesis horizon.
-  if (heldDays !== null) {
+  // 8. Time exit. A loser gets a long leash (it is being averaged); a winner follows the thesis
+  //    horizon — EXCEPT while the trail is governing.
+  //
+  //    Note what the default leashes imply: a winner gets `defaultMaxHoldDays` (14) and a loser
+  //    `underwaterMaxHoldDays` (45). That is backwards for "maximise winners, minimise losers" —
+  //    it forces a runner out after a fortnight while giving a losing position six weeks. The
+  //    asymmetry is left in place for an un-trailed position, where a stale thesis genuinely
+  //    should expire, but a position whose trail is active has an objective reason to still be
+  //    open and is exempt: the trail, not the calendar, decides when a winner is finished.
+  if (heldDays !== null && !trailOn) {
     const limit =
       vsAvg < 0
         ? cfg.underwaterMaxHoldDays

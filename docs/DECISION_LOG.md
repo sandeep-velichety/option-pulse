@@ -1773,6 +1773,55 @@ without an account that actually held shorts.
 
 378 tests passing, typecheck clean.
 
+### 2026-12-16 (cont'd) — Asymmetric management: minimise losers, maximise winners
+
+**Request:** before a loss reaches -20%, actively find a way to reduce it or exit near break-even;
+and maximise profitable positions rather than capping them. The manager was PASSIVE in exactly
+those two zones — between 0% and -20% it held, and at +30% it exited flat whether the move was
+exhausted or still running.
+
+(Separately declined: opening a short in the same name to "come out of the loss". Alpaca nets
+positions within an account, so a short against a long simply reduces the long — there is no
+second position to open. And conceptually it would FREEZE the loss at today's price rather than
+reduce it: net exposure zero means no path back to break-even, plus borrow costs. A loss returns
+only two ways, price recovering or average cost falling, and hedging forecloses both.)
+
+**Two mechanisms, both deterministic and off by default for crypto.**
+
+`breakevenEscapeAfterDrawdown` (0.08) + `breakevenEscapeBuffer` (0.02) — a position that has been
+at least 8% underwater and climbs back to +2% **gets out whole** rather than holding for a target
+it is unlikely to reach. The buffer exists because exiting at +0.5% books a loss and calls it flat;
+2% clears a round trip.
+
+`trailActivate` (0.15) + `trailGiveBack` (0.33) — once up 15%, the trail governs and **the flat
++30% target is suppressed**, so a position that runs to +80% is held while one that peaks at +40%
+and fades to +27% is closed.
+
+**Three ordering bugs found by the existing tests, each worth recording:**
+
+*Break-even escape hijacked every profitable exit.* Without an upper bound it fired on any
+position that had ever dipped, relabelling a +30% win as an "escape" and pre-empting both
+`take_profit` and `recovery`. Now bounded above by the trail activation: the escape owns the
+near-break-even band only.
+
+*`recovery` capped averaged winners at +2%.* It is an escape mechanism too, so once a position has
+run past the trail activation it is winning rather than escaping. Given the same ceiling —
+otherwise averaging a position permanently caps its upside at +2%, which is the opposite of
+maximising.
+
+*The time exit was backwards.* `defaultMaxHoldDays` is 14 for a winner against
+`underwaterMaxHoldDays` 45 for a loser — it forced a runner out after a fortnight while giving a
+losing position six weeks. The asymmetry is kept for an un-trailed position, where a stale thesis
+genuinely should expire, but **a position whose trail is active is exempt**: the trail, not the
+calendar, decides when a winner is finished.
+
+Excursion inputs (`lowestSinceEntry` / `highestSinceEntry`) are optional and fall back to the
+`recentCloses` window — approximate, since that window may not reach back to entry, and documented
+as such so the mechanisms degrade rather than silently never firing.
+
+126 sizer tests passing, typecheck clean. Crypto behaviour unchanged: both mechanisms are null in
+`DEFAULT_MANAGE_CONFIG`, asserted by a test.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
