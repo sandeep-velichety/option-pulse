@@ -10,7 +10,10 @@ import { writeExitIntent, writeAddIntent } from './journal.js';
  * Runs at the start of every stock cycle, before the council proposes anything new, so a position
  * is managed before capital is considered for another one.
  *
- *   +30%  -> exit, take_profit
+ *   -12%  -> DE-RISK: sell half when the tape says the fall is unfinished (shallow-loss band only)
+ *   +15%+ -> trail instead of a flat target, so a winner is not capped
+ *   recovered to break-even after an 8% drawdown -> exit whole rather than hold for the target
+ *   +30%  -> exit, take_profit (suppressed while the trail is governing)
  *   -20%  -> ADD one tranche if the sell-off has demonstrably stabilised
  *         -> EXIT at the loss (no_recovery_expected) if the evidence is still bearish
  *         -> HOLD if the only objection is our own capacity
@@ -139,6 +142,39 @@ export async function runStockExits(snapshot: MarketSnapshot, snapshotId: string
         reason: decision.reason ?? 'stop_loss', detail: decision.detail,
       });
       console.log(`${tag(false)} SELL intent written: ${pos.ticker} reason=${decision.reason}`);
+      continue;
+    }
+
+    if (decision.action === 'derisk') {
+      // A partial sell, sized by the manager. Executed through the same managed-exit path as a
+      // full exit — which is cancel-then-sell with an explicit quantity, so a partial quantity is
+      // handled correctly (close-position would liquidate everything).
+      //
+      // ONE CONSEQUENCE TO KNOW: that path cancels the symbol's open orders first, so if the
+      // entry's bracket legs are live they go away and the REMAINING shares keep no broker-side
+      // stop. The remainder stays managed in software — this function runs every stock cycle and
+      // still applies hardStopFraction to it — but the protection is ours, not Alpaca's. Logged
+      // explicitly rather than left for someone to discover from an unprotected position.
+      const sellQty = Math.floor(decision.sellQty ?? 0);
+      if (!(sellQty > 0)) {
+        console.log(`[stock-exits] ${pos.ticker}: de-risk rounds to 0 whole shares, holding`);
+        continue;
+      }
+      if (exitDry) {
+        console.log(
+          `${tag(true)} would SELL ${sellQty}/${pos.qty} ${pos.ticker} (partial de-risk) — ` +
+            `${decision.detail}. Set STOCK_EXIT_DRY_RUN=false on control-plane to enable.`,
+        );
+        continue;
+      }
+      await writeExitIntent({
+        ticker: pos.ticker, qty: sellQty, lastPrice: last, navUsd, snapshotId,
+        reason: 'derisk', detail: decision.detail,
+      });
+      console.log(
+        `${tag(false)} PARTIAL SELL intent written: ${pos.ticker} ${sellQty}/${pos.qty} — ` +
+          `the remaining ${pos.qty - sellQty} keep no broker-side bracket, only this manager`,
+      );
       continue;
     }
 

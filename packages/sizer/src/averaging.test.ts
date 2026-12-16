@@ -489,3 +489,64 @@ describe("STOCK_MANAGE_CONFIG — break-even escape", () => {
     expect(DEFAULT_MANAGE_CONFIG.trailActivate).toBeNull();
   });
 });
+
+describe("STOCK_MANAGE_CONFIG — partial de-risk", () => {
+  const cfg = STOCK_MANAGE_CONFIG;
+
+  // -14%: inside the de-risk band (-12% to -20%), and still making new lows.
+  const falling = (over: Partial<ManageInput> = {}): ManageInput => ({
+    entryPrice: 100,
+    lastPrice: 86,
+    qty: 8,
+    navUsd: 100_000,
+    haltLevel: 0,
+    drawdownFraction: 0,
+    dailyPnlUsd: 0,
+    adds: 0,
+    lastAddPrice: null,
+    prevClose: 90,            // -4.4% today: sell-off accelerating
+    volumeZ: 2.5,             // on heavy volume: distribution
+    recentCloses: [96, 94, 92, 90, 88, 87, 86],
+    openedAt: new Date("2026-12-10T15:00:00Z"),
+    now: new Date("2026-12-15T15:00:00Z"),
+    ...over,
+  });
+
+  it("sells half the position when the fall looks unfinished", () => {
+    const r = managePosition(falling(), cfg);
+    expect(r.action).toBe("derisk");
+    expect(r.sellQty).toBe(4);           // 50% of 8
+    expect(r.detail).toContain("halve");
+  });
+
+  it("does NOT de-risk when the sell-off has stabilised — the add is the right move there", () => {
+    // No bearish evidence: flat day, normal volume, well off the lows.
+    const r = managePosition(falling({ prevClose: 86, volumeZ: 0, recentCloses: [80, 81, 83, 84, 85, 86, 86] }), cfg);
+    expect(r.action).not.toBe("derisk");
+  });
+
+  it("does not de-risk a shallow loss — above the band nothing is wrong yet", () => {
+    expect(managePosition(falling({ lastPrice: 95, prevClose: 99 }), cfg).action).not.toBe("derisk");
+  });
+
+  it("yields to the -20% decision point rather than half-selling there", () => {
+    // At or past the decision point the evidence calls for a FULL exit, not a trim.
+    const r = managePosition(falling({ lastPrice: 80, recentCloses: [96, 92, 88, 85, 83, 81, 80] }), cfg);
+    expect(r.action).toBe("exit");
+    expect(r.reason).toBe("no_recovery_expected");
+  });
+
+  it("yields at the exact -20% boundary, where the float lands at -0.19999999999999996", () => {
+    const r = managePosition(falling({ lastPrice: 80, recentCloses: [96, 92, 88, 85, 83, 81, 80] }), cfg);
+    expect(r.action).not.toBe("derisk");
+  });
+
+  it("de-risks only once, so a position cannot be whittled to dust", () => {
+    expect(managePosition(falling({ derisks: 1 }), cfg).action).not.toBe("derisk");
+  });
+
+  it("is disabled for crypto", () => {
+    expect(managePosition(falling(), DEFAULT_MANAGE_CONFIG).action).not.toBe("derisk");
+    expect(DEFAULT_MANAGE_CONFIG.deriskAtLoss).toBeNull();
+  });
+});

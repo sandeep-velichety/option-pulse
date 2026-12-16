@@ -1822,6 +1822,43 @@ as such so the mechanisms degrade rather than silently never firing.
 126 sizer tests passing, typecheck clean. Crypto behaviour unchanged: both mechanisms are null in
 `DEFAULT_MANAGE_CONFIG`, asserted by a test.
 
+### 2026-12-16 (cont'd) — Partial de-risk: the "short against the long", as the trade it actually is
+
+**Request:** when a losing position looks like it will fall further, open a short of about 50% of
+the holding to cap the loss.
+
+**At Alpaca that position cannot exist.** The account NETS positions within a symbol: you cannot
+hold long 8 TSLA and short 4 TSLA. Submitting a sell of 4 while long 8 reduces the long to 4.
+
+**And it is the same trade anyway.** Long 8 then "short 4" leaves 4 shares exposed to a further
+decline; selling 4 leaves 4 shares exposed. Identical P&L from that point, except the sell has no
+borrow cost and actually executes. So the mechanism is a partial SELL, and the request is sound
+even though the instrument is not available.
+
+`deriskAtLoss` (0.12), `deriskFraction` (0.5), `maxDerisks` (1). Fires when the position is 12%
+underwater AND the same bearish filters that would refuse an averaging add are tripped. That
+pairing is the design: **when the tape says there is further to fall, halve the position; when it
+says the sell-off has stabilised, the add is allowed instead.** The two can never both be right,
+which is why they share one evidence computation — hoisted to the top of `managePosition` so a
+de-risk and the add it pre-empts can never fire on different readings of the same tape.
+
+**Bounded on BOTH sides, which took two fixes.** Above 12% nothing is wrong yet. Below the -20%
+decision point the full exit (`no_recovery_expected`) is what the evidence calls for, and the
+first version half-sold there instead — then still half-sold at *exactly* -20%, because
+`80/100 - 1` is `-0.19999999999999996`, which is strictly greater than `-0.20`. Same float class as
+the bug found on 2026-12-14, opposite direction; epsilon on both comparisons now, each with the
+arithmetic in a comment.
+
+**One consequence recorded where it will be seen.** The managed-exit path is cancel-then-sell, so
+a partial sell cancels the symbol's open orders first: if the entry's bracket legs are live they
+go away and **the remaining shares keep no broker-side stop**. The remainder stays managed in
+software (`runStockExits` runs every stock cycle and still applies `hardStopFraction`), but the
+protection becomes ours rather than Alpaca's. The log line says so explicitly rather than leaving
+it to be discovered from an unprotected position.
+
+396 tests passing, typecheck clean. Crypto unchanged — `deriskAtLoss` is null in
+`DEFAULT_MANAGE_CONFIG`, asserted by a test.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

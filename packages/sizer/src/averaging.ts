@@ -17,6 +17,8 @@
 import { MAX_POSITION_NAV_FRACTION } from "./limits.js";
 
 export type ManageReason =
+  /** Halve (or part-sell) a losing position when the evidence says it has further to fall. */
+  | "derisk"
   | "take_profit"
   | "recovery"
   | "loss_reduction"
@@ -52,6 +54,30 @@ export interface ManageConfig {
   maxLossNavFraction: number; // hard stop: unrealised loss on the position, as a fraction of NAV
   hardStopFraction: number; // price stop while the ladder still has rungs: this far below the reference
   finalStopFraction: number; // tighter stop once the ladder is used up (no more averaging to rely on)
+  /**
+   * PARTIAL DE-RISK — cut exposure before a loss compounds.
+   *
+   * Asked for as "open a short position of about 50%" against a losing long. At Alpaca that is
+   * not available: the account NETS positions, so a short against a long merely reduces the long.
+   * It is also economically the same trade — long 8 then short 4 leaves 4 shares exposed, and
+   * selling 4 leaves 4 shares exposed, with identical P&L from that point and no borrow cost. So
+   * the mechanism is a partial SELL.
+   *
+   * Fires when the position is `deriskAtLoss` underwater AND the same bearish filters that would
+   * refuse an averaging add are tripped — i.e. the tape says there is further to fall. Selling
+   * `deriskFraction` halves what a continued decline can cost, at the price of halving any
+   * recovery. That trade-off is the entire point: bounding the loss is worth more than the tail of
+   * a recovery the evidence does not support.
+   *
+   * Deliberately BEFORE the -20% decision point, so the position arrives there smaller.
+   * null disables it.
+   */
+  deriskAtLoss: number | null;
+  /** Fraction of the position to sell. 0.5 halves it. */
+  deriskFraction: number;
+  /** How many times one position may be de-risked, so it cannot be whittled to dust. */
+  maxDerisks: number;
+
   /**
    * BREAK-EVEN ESCAPE — minimise a loss that is already recovering.
    *
@@ -125,6 +151,9 @@ export const DEFAULT_MANAGE_CONFIG: ManageConfig = {
   maxLossNavFraction: 0.03,
   hardStopFraction: 0.2,
   finalStopFraction: 0.1,
+  deriskAtLoss: null,
+  deriskFraction: 0.5,
+  maxDerisks: 1,
   breakevenEscapeAfterDrawdown: null,
   breakevenEscapeBuffer: 0.01,
   trailActivate: null,
@@ -168,6 +197,11 @@ export const STOCK_MANAGE_CONFIG: ManageConfig = {
   maxTakeProfitFraction: 0.30,
   addStepFraction: 0.20,
   maxAdds: 1,
+  // Cut exposure at -12%, before the -20% decision point, when the tape says there is further to
+  // fall. Halves the position once; the remainder runs under the normal rules.
+  deriskAtLoss: 0.12,
+  deriskFraction: 0.5,
+  maxDerisks: 1,
   // Minimise losses: once a position has been 8% underwater, take break-even plus enough to
   // cover the round trip rather than holding out for the target.
   breakevenEscapeAfterDrawdown: 0.08,
@@ -205,6 +239,8 @@ export interface ManageInput {
   dailyPnlUsd: number;
   /** Tranches added after the opening buy. */
   adds: number;
+  /** Partial sells already taken on this position. Omit for 0. */
+  derisks?: number;
   /** Price at the most recent add (null if there has been none). */
   lastAddPrice?: number | null;
   lastAddAt?: Date | null;
@@ -231,11 +267,13 @@ export interface ManageInput {
 }
 
 export interface ManageResult {
-  action: "hold" | "add" | "exit";
+  action: "hold" | "add" | "exit" | "derisk";
   reason: ManageReason | null;
   detail: string;
   /** For action 'add': USD to buy. */
   notionalUsd?: number;
+  /** For action 'derisk': units to SELL, a fraction of the position rather than all of it. */
+  sellQty?: number;
   /** For action 'add': the average cost after the add. */
   newAvgEntry?: number;
   /** Why an add was NOT made (only filled when a discount existed but something said no). */
@@ -277,6 +315,30 @@ export function managePosition(
     : (closesWindow.length > 0 ? Math.max(...closesWindow, last) : last);
   const worstDrawdown = 1 - lowSince / avg;   // positive when it has been underwater
   const peakGain = highSince / avg - 1;       // positive when it has been in profit
+
+  // Signals that the fall is not over. Computed ONCE here and reused by both the de-risk below
+  // and the averaging blockers further down — duplicating them would let the two drift, and a
+  // de-risk that fired on different evidence than the add it pre-empts would be incoherent.
+  const dayChange = ok(i.prevClose) ? last / i.prevClose - 1 : 0;
+  const bearishNow: string[] = [];
+  if (dayChange < -cfg.maxDayDropFraction) {
+    bearishNow.push(`sell-off still accelerating: ${pct(dayChange)} today`);
+  }
+  if (typeof i.volumeZ === "number" && i.volumeZ >= cfg.volumeSpikeZ && dayChange < 0) {
+    bearishNow.push(`high-volume down day (volume z=${i.volumeZ.toFixed(1)}) — distribution, not a bottom`);
+  }
+  {
+    const w = i.recentCloses ?? [];
+    if (w.length >= cfg.stabiliseLookback) {
+      const lowest = Math.min(...w.slice(-cfg.stabiliseLookback));
+      if (last < lowest * (1 + cfg.stabiliseBounceFraction)) {
+        bearishNow.push(
+          `still making new lows (price ${last} within ${pct(cfg.stabiliseBounceFraction)} of the ` +
+            `${cfg.stabiliseLookback}-day low ${lowest.toFixed(2)})`,
+        );
+      }
+    }
+  }
 
   // 1. TRAILING STOP — maximise a winner. Checked BEFORE take profit, and it suppresses the flat
   //    target above the activation level: otherwise the target fires first and the trail can
@@ -391,7 +453,46 @@ export function managePosition(
     }
   }
 
-  // 6. Should we cost-average? Only when it makes sense.
+  // 9. PARTIAL DE-RISK — cut exposure before the loss compounds.
+  //
+  // Asked for as "open a short of about 50% against the losing long". At Alpaca that is not a
+  // thing: the account NETS positions, so a short against a long merely reduces the long. It is
+  // also the same trade economically — long 8 then short 4 leaves 4 shares exposed, and selling 4
+  // leaves 4 shares exposed, identical P&L from here and no borrow cost. So it is a partial SELL.
+  //
+  // Gated on the SAME bearish evidence that would refuse an averaging add, which is the coherent
+  // pairing: when the tape says there is further to fall, halve the position; when it says the
+  // sell-off has stabilised, the add below is allowed instead. The two can never both be right.
+  if (
+    cfg.deriskAtLoss !== null &&
+    (i.derisks ?? 0) < cfg.maxDerisks &&
+    vsAvg <= -cfg.deriskAtLoss + 1e-9 &&   // epsilon: 88/100-1 is -0.12000000000000002
+    // Bounded BELOW by the decision point: this is the shallow-loss band only. Past -20% the
+    // decision point governs — add if the sell-off stabilised, exit in full on bearish evidence —
+    // and a half-sell there would pre-empt the full exit that the evidence actually calls for.
+    (cfg.exitOnBearishBlockAtLossFraction === null ||
+      // Epsilon on this side too: a position exactly at the decision point computes as
+      // -0.19999999999999996, which is strictly greater than -0.20, so without it the band would
+      // swallow the boundary case and half-sell where a full exit is called for.
+      vsAvg > -cfg.exitOnBearishBlockAtLossFraction + 1e-9) &&
+    bearishNow.length > 0
+  ) {
+    const sellQty = i.qty * cfg.deriskFraction;
+    if (sellQty > 0) {
+      return {
+        action: "derisk",
+        reason: "derisk",
+        detail:
+          `${pct(vsAvg)} vs avg cost ${avg.toFixed(2)} and the fall looks unfinished ` +
+          `(${bearishNow.join("; ")}) — selling ${pct(cfg.deriskFraction)} of the position ` +
+          `(${sellQty} of ${i.qty}) to halve what a further decline costs`,
+        sellQty,
+        blockers: none,
+      };
+    }
+  }
+
+  // 10. Should we cost-average? Only when it makes sense.
   const discountOk = last <= refPrice * (1 - cfg.addStepFraction);
   if (!discountOk) {
     return { action: "hold", reason: null, detail: `hold: ${pct(vsAvg)} vs avg cost ${avg.toFixed(2)}; add needs price <= ${(refPrice * (1 - cfg.addStepFraction)).toFixed(2)} (${pct(-cfg.addStepFraction)} below ${ok(i.lastAddPrice) ? "last add" : "avg cost"})`, blockers: none };
@@ -412,20 +513,11 @@ export function managePosition(
     blockers.push(`position cost cap: $${(qty * avg).toFixed(0)} + $${tranche.toFixed(0)} > ${pct(cfg.maxPositionNavFraction)} of NAV`);
   }
 
-  const dayChange = ok(i.prevClose) ? last / i.prevClose - 1 : 0;
-  if (dayChange < -cfg.maxDayDropFraction) bearish.push(`sell-off still accelerating: ${pct(dayChange)} today`);
-  if (typeof i.volumeZ === "number" && i.volumeZ >= cfg.volumeSpikeZ && dayChange < 0) {
-    bearish.push(`high-volume down day (volume z=${i.volumeZ.toFixed(1)}) — distribution, not a bottom`);
-  }
-
+  // Reuse the signals computed at the top rather than recomputing them.
+  bearish.push(...bearishNow);
   const closes = i.recentCloses ?? [];
   if (closes.length < cfg.stabiliseLookback) {
     blockers.push(`insufficient history (${closes.length}/${cfg.stabiliseLookback} closes)`);
-  } else {
-    const lowest = Math.min(...closes.slice(-cfg.stabiliseLookback));
-    if (last < lowest * (1 + cfg.stabiliseBounceFraction)) {
-      bearish.push(`still making new lows (price ${last} within ${pct(cfg.stabiliseBounceFraction)} of the ${cfg.stabiliseLookback}-day low ${lowest.toFixed(2)})`);
-    }
   }
 
   let newAvg: number | undefined;
