@@ -3,7 +3,7 @@ import type { MarketSnapshot } from '@trading-council/contracts';
 import { sendAlert } from '@trading-council/alerts';
 import { pool } from './db.js';
 import { writeExitIntent, writeAddIntent } from './journal.js';
-import { toIntentTicker, isCryptoTicker } from './tickers.js';
+import { toIntentTicker, isCryptoTicker, DUST_MARKET_VALUE_USD } from './tickers.js';
 
 /**
  * Crypto position management. Alpaca paper cannot attach stop-loss / take-profit to crypto
@@ -36,7 +36,9 @@ function parseHeldCrypto(raw: unknown): HeldPosition[] {
     const qty = parseFloat(String(p['qty'] ?? '0'));
     const avgEntry = parseFloat(String(p['avg_entry_price'] ?? '0'));
     const ticker = toIntentTicker(String(p['ticker']));
-    if (qty > 0 && avgEntry > 0 && isCryptoTicker(ticker)) out.push({ ticker, qty, avgEntry });
+    const mv = Math.abs(parseFloat(String(p['market_value'] ?? 'NaN')));
+    const isDust = Number.isFinite(mv) && mv < DUST_MARKET_VALUE_USD;
+    if (qty > 0 && avgEntry > 0 && isCryptoTicker(ticker) && !isDust) out.push({ ticker, qty, avgEntry });
   }
   return out;
 }

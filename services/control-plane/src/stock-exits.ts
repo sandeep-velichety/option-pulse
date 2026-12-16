@@ -1,3 +1,4 @@
+import { DUST_MARKET_VALUE_USD } from './tickers.js';
 import type { MarketSnapshot } from '@trading-council/contracts';
 import { managePosition, STOCK_MANAGE_CONFIG } from '@trading-council/sizer';
 import { pool } from './db.js';
@@ -49,7 +50,9 @@ function parseHeldStocks(raw: unknown): HeldStock[] {
     const avgEntry = parseFloat(String(p['avg_entry_price'] ?? '0'));
     // A '/' marks a crypto pair. Long-only: managePosition does not model shorts, so a negative
     // quantity is skipped rather than mishandled.
-    if (ticker && !ticker.includes('/') && qty > 0 && avgEntry > 0) {
+    const mv = Math.abs(parseFloat(String(p['market_value'] ?? 'NaN')));
+    const isDust = Number.isFinite(mv) && mv < DUST_MARKET_VALUE_USD;
+    if (ticker && !ticker.includes('/') && qty > 0 && avgEntry > 0 && !isDust) {
       out.push({ ticker, qty, avgEntry });
     }
   }

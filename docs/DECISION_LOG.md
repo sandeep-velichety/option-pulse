@@ -1738,6 +1738,41 @@ call. The brief says so in as many words.
 
 371 tests passing, typecheck clean.
 
+### 2026-12-16 (cont'd) — No position has a stop, and dust rebuilt the deadlock
+
+Checked Alpaca directly for protective orders behind AAPL and TSLA. The answer was blunt:
+
+```
+OPEN ORDERS: 0
+AAPL  qty=13   upl=-399.40   -8.6%
+TSLA  qty=8    upl=-434.43   -13.0%
+MSFT  qty=-30  upl=+1142.50  +8.3%
+NVDA  qty=-52  upl=+962.37   +13.6%
+```
+
+**Not one position has a stop, a target, or any resting order.** They were opened outside the
+current system, so they never received brackets. That inverts the risk calculus on arming the
+stock manager: with `STOCK_EXIT_DRY_RUN=true` **nothing in existence can close AAPL or TSLA**, at
+any price. Arming it is the risk-REDUCING action, not the risky one.
+
+**Two gate bugs found in the same check, both in `parsePositionTickers`.**
+
+*Dust counts as held.* Closing BTC and ETH left 0.000000001 and 0.000000004 at Alpaca. The filter
+was `qty > 0`, so the gate still read both as held and `no_open_position` would reject every new
+crypto decision — **recreating the month-long deadlock over a billionth of a coin**, hours after
+it was cleared. Fixed with a `DUST_MARKET_VALUE_USD = 1` floor, applied in `tickers.ts`,
+`exits.ts` and `stock-exits.ts`. A dollar rather than a quantity epsilon because quantities are
+not comparable across instruments — 0.0001 BTC is a few dollars, 0.0001 shares is nothing — and
+because a sub-$1 remainder is below any order size the broker would accept anyway.
+
+*Shorts were never held at all.* The same `qty > 0` test excluded negative quantities, so
+`no_open_position` **silently did not apply to shorts** — the gate would have allowed opening a
+second short in a name already short, stacking exposure the cap was meant to prevent. Now measured
+on absolute quantity. This one had been latent since migration 001 and would never have surfaced
+without an account that actually held shorts.
+
+378 tests passing, typecheck clean.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
