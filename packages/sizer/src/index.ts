@@ -16,3 +16,6 @@ export {
   ASYM_AGGREGATE_NAV_FRACTION,
   KELLY_FRACTION,
 } from "./limits.js";
+
+export { auditPositions, AUDITED_LIMITS, GROSS_EXPOSURE_NOTE_FRACTION } from "./audit.js";
+export type { AuditPosition, PositionFinding, AuditResult } from "./audit.js";

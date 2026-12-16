@@ -1695,6 +1695,49 @@ is tolerated — the point is only that no live leg competes with the sell.
 `RESEND_API_KEY and ALERT_WEBHOOK_URL not set — alert logged`. Two stop-losses on a live account is
 exactly the event that should reach a human.
 
+### 2026-12-16 — Daily position-size audit, and why averaging those positions was declined
+
+**The book, read from `positions_snapshot`:** AAPL 13 long @ 357.64 (-8.3%), TSLA 8 long @ 417.40
+(-12.2%), MSFT 30 **short** @ 458.13 (+$1,053), NVDA 52 **short** @ 135.78 (+$876). NAV $98,325.
+Both shorts profitable, all longs losing — the account was positioned long into a decline.
+
+**Asked whether averaging AAPL and TSLA made sense. Declined, on two grounds.**
+
+Mechanically it would not fire: `STOCK_MANAGE_CONFIG.addStepFraction` is 0.20, so the first add
+needs -20% below average cost, and both sit well inside that.
+
+More importantly it *should* not. Averaging down is a bet that the original thesis is intact and
+the price is temporarily dislocated. **For these positions there is no thesis** — the reset
+truncated `decisions`, `orders` and `fills`, so nothing records why they were opened or what would
+invalidate them. Adding capital to a position whose reasoning no longer exists is not averaging,
+it is doubling a guess. (`managePosition` is also long-only, so the shorts were never in scope.)
+
+**The real finding: a position can sit at a size the gate would never approve.** MSFT short is
+~$12,690 against $98,325 NAV — **12.9%, above the 10% cap** and more than double the 5% cap in
+force when it was opened. It had been in the book unremarked, because `riskGate` checks an intent
+at CREATION and nothing ever re-examines an open position. Three ways that happens, all real: the
+limit moved (5% -> 10% on 2026-12-14), the position was opened outside the system, or NAV fell so
+a compliant position became non-compliant without trading.
+
+**`packages/sizer/src/audit.ts`** (13 tests) audits open positions against the shared limits, wired
+into the morning brief so it runs daily and renders on `/brief`. A breach is promoted to a brief
+**warning**, not a footnote.
+
+Two deliberate design points:
+
+**Exposure is measured as ABSOLUTE market value.** A short's risk is its size, not its negative
+sign; treating -$12,690 as "less than zero exposure" is exactly how an oversized short hides from a
+naive check. A test pins this, and another asserts a long and a short do not cancel in gross
+exposure.
+
+**It reports; it does not enforce.** Forcing a position back under the cap means selling into
+whatever the market is doing at 08:00 — a trading decision dressed as a compliance one. The
+position manager already reasons about price with stops, targets and the decision point. The
+audit's job is to ensure an oversized position is never a surprise; acting on it stays a human
+call. The brief says so in as many words.
+
+371 tests passing, typecheck clean.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

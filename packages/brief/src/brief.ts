@@ -19,6 +19,8 @@
  */
 
 import type { RegimeScore } from '@trading-council/regime';
+import { auditPositions } from '@trading-council/sizer';
+import type { AuditResult } from '@trading-council/sizer';
 
 export interface MarketLine {
   symbol: string;
@@ -69,6 +71,15 @@ export interface MorningBrief {
   exposures: string[];
   /** Data gaps and stale feeds. A brief that is missing inputs must SAY so, not quietly shrink. */
   warnings: string[];
+  /**
+   * Daily audit of open positions against the gate's limits.
+   *
+   * The gate checks an intent when it is created and never looks at a position again, so a
+   * position can sit at a size it would never have approved — which is how a 13.7%-of-NAV short
+   * went unremarked against a 10% cap. Auditing here means an oversized position is reported
+   * every morning instead of being found by accident.
+   */
+  audit: AuditResult;
 }
 
 /** Headlines kept per brief. Enough to be useful, few enough to read before the open. */
@@ -212,8 +223,18 @@ export function composeBrief(input: {
   news: ReadonlyArray<Headline>;
   positions: ReadonlyArray<PositionLine>;
   watchlist: ReadonlyArray<string>;
+  /** Account NAV, for the position-size audit. */
+  navUsd: number;
 }): MorningBrief {
   const heldTickers = input.positions.map((p) => p.ticker);
+  // Audited against NAV, which the caller passes as the sum of position values plus cash; a
+  // position compliant yesterday can breach today purely because NAV fell.
+  const audit = auditPositions(
+    input.positions.map((p) => ({
+      ticker: p.ticker, qty: p.qty, marketValue: p.marketValue, unrealisedPl: p.unrealisedPl,
+    })),
+    input.navUsd,
+  );
   const market = summariseMarket(input.symbols, heldTickers);
   const headlines = rankHeadlines(input.news, heldTickers, input.watchlist);
 
@@ -230,6 +251,12 @@ export function composeBrief(input: {
   if (market.length === 0) {
     warnings.push('No priced symbols in the snapshot.');
   }
+  for (const v of audit.violations) {
+    warnings.push(
+      `${v.ticker} is ${(v.navFraction * 100).toFixed(1)}% of NAV — over the position cap. ` +
+        `The gate does not resize an open position.`,
+    );
+  }
 
   return {
     briefDate: input.briefDate,
@@ -242,6 +269,7 @@ export function composeBrief(input: {
     positions: [...input.positions],
     exposures: describeExposures(input.positions, headlines),
     warnings,
+    audit,
   };
 }
 

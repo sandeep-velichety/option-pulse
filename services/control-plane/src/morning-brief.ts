@@ -113,6 +113,7 @@ async function writeNarrative(brief: MorningBrief): Promise<{ text: string | nul
             headlines: brief.headlines.map((h) => ({ headline: h.headline, source: h.source, relevance: h.relevance, symbols: h.matchedSymbols })),
             positions: brief.positions,
             exposures: brief.exposures,
+            position_audit: brief.audit.notes,
             warnings: brief.warnings,
           },
           null, 2,
@@ -145,8 +146,17 @@ export async function runMorningBrief(): Promise<void> {
     // Regime inputs are not yet wired: FRED series and the GPR download are a follow-up. Passing
     // null is deliberate and honest — composeBrief emits an explicit warning naming the gap
     // rather than presenting a brief that looks complete because the macro section is simply absent.
+    // NAV for the position audit. Falls back to the summed position values when nav_history is
+    // empty, which is better than auditing against 0 and reporting "cannot audit".
+    const navRow = await pool.query<{ nav_usd: string }>(
+      `SELECT nav_usd::text FROM nav_history ORDER BY as_of DESC LIMIT 1`,
+    );
+    const navUsd = Number(navRow.rows[0]?.nav_usd)
+      || positions.reduce((sum, p) => sum + Math.abs(p.marketValue), 0);
+
     const brief = composeBrief({
-      briefDate, generatedAt: now, macro: null, geo: null, symbols: market, news, positions, watchlist,
+      briefDate, generatedAt: now, macro: null, geo: null,
+      symbols: market, news, positions, watchlist, navUsd,
     });
 
     const narrative = await writeNarrative(brief);
@@ -178,6 +188,7 @@ export async function runMorningBrief(): Promise<void> {
     clog('brief', briefDate, 'done', {
       headlines: brief.headlines.length, movers: brief.market.length,
       positions: brief.positions.length, warnings: brief.warnings.length,
+      cap_violations: brief.audit.violations.length,
       size_multiplier: brief.sizeMultiplier, narrative: narrative.text !== null,
       cost_usd: +narrative.costUsd.toFixed(4),
     });

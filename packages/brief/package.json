@@ -11,7 +11,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@trading-council/regime": "*"
+    "@trading-council/regime": "*",
+    "@trading-council/sizer": "*"
   },
   "devDependencies": {
     "vitest": "^2.0.0"

@@ -22,6 +22,7 @@ export interface BriefRow {
   headlines: Array<{ headline: string; source: string; url?: string | null; relevance: string; matchedSymbols: string[] }>;
   positions: Array<{ ticker: string; qty: number; marketValue: number; unrealisedPl: number; unrealisedPct: number }>;
   exposures: string[];
+  position_audit: string[] | null;
   warnings: string[];
   narrative: string | null;
   narrative_model: string | null;
@@ -99,6 +100,12 @@ ${multiplier < 1 ? ' — strategies are permitted less than their full intended 
 ${b.exposures.length > 0 ? `<div class="card"><h2>Exposure</h2><ul>${
     b.exposures.map((e) => `<li>${esc(e)}</li>`).join('')
   }</ul></div>` : ''}
+
+${(b.position_audit?.length ?? 0) > 0 ? `<div class="card"><h2>Position size audit</h2><ul>${
+    b.position_audit!.map((a) => `<li>${esc(a)}</li>`).join('')
+  }</ul><p class="sub" style="margin:8px 0 0">The risk gate checks an intent when it is created and
+  never re-examines an open position, so this is reported rather than enforced — acting on a breach
+  is a trading decision, not a compliance one.</p></div>` : ''}
 
 <div class="card"><h2>Overnight moves</h2>
 ${b.market.length === 0 ? '<p class="empty">No priced symbols.</p>' : `<table>

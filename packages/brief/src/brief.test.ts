@@ -164,6 +164,7 @@ describe('composeBrief', () => {
     news: [news({ symbols: ['AAPL'] })],
     positions: [pos({ ticker: 'AAPL' })],
     watchlist: ['AAPL'],
+    navUsd: 100_000,
   };
 
   it('assembles every section and takes the more conservative multiplier', () => {
@@ -215,5 +216,53 @@ describe('narrativeInstruction', () => {
 
   it('requires an unavailable regime to be reported as a data gap, not calm', () => {
     expect(narrativeInstruction).toContain('not a calm market');
+  });
+});
+
+describe('composeBrief — the daily gate audit', () => {
+  const base = {
+    briefDate: '2026-12-16',
+    generatedAt: new Date('2026-12-16T12:00:00Z'),
+    macro: null,
+    geo: null,
+    symbols: [{ symbol: 'MSFT', last: 423, prevClose: 425 }],
+    news: [],
+    watchlist: ['MSFT'],
+    navUsd: 98_325.56,
+  };
+
+  it('flags an open position over the cap as a WARNING, not a footnote', () => {
+    // The real case: a 30-share MSFT short at ~13% of NAV, above the 10% cap, sitting unremarked.
+    const b = composeBrief({
+      ...base,
+      positions: [pos({ ticker: 'MSFT', qty: -30, marketValue: -12_690.6, unrealisedPl: 1_053.4 })],
+    });
+    expect(b.audit.violations.map((v) => v.ticker)).toEqual(['MSFT']);
+    expect(b.warnings.join(' ')).toContain('over the position cap');
+    expect(b.warnings.join(' ')).toContain('does not resize an open position');
+  });
+
+  it('measures a short by absolute exposure, so it cannot hide behind a negative value', () => {
+    const b = composeBrief({
+      ...base,
+      positions: [pos({ ticker: 'MSFT', qty: -30, marketValue: -12_690.6 })],
+    });
+    expect(b.audit.violations[0]!.notionalUsd).toBeCloseTo(12_690.6, 2);
+    expect(b.audit.violations[0]!.direction).toBe('short');
+  });
+
+  it('raises no warning when every position is within the cap', () => {
+    const b = composeBrief({
+      ...base,
+      positions: [pos({ ticker: 'AAPL', qty: 13, marketValue: 4_262.83, unrealisedPl: -386.53 })],
+    });
+    expect(b.audit.violations).toEqual([]);
+    expect(b.warnings.join(' ')).not.toContain('position cap');
+  });
+
+  it('still audits when there are no positions at all', () => {
+    const b = composeBrief({ ...base, positions: [] });
+    expect(b.audit.violations).toEqual([]);
+    expect(b.audit.grossExposureUsd).toBe(0);
   });
 });
