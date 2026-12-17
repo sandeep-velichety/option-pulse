@@ -17,6 +17,7 @@ import cron from 'node-cron';
 import { pool } from './db.js';
 import { initScheduler, runCycle, runCryptoCycle } from './scheduler.js';
 import { runMorningBrief } from './morning-brief.js';
+import { runDecisionReview } from './decision-review.js';
 import { explainBootError } from './log.js';
 import { probeAnthropic, reportAnthropicAuthFailure, councilAuthFailed } from './auth-alert.js';
 
@@ -86,6 +87,13 @@ async function main(): Promise<void> {
     // different — its internal schedules do fire.)
     if (mode === 'brief') {
       await runMorningBrief().catch((err) => console.error('[control-plane][brief] unhandled', err));
+      // Scores the council against what the market did, including the trades it REFUSED. Runs
+      // with the brief rather than on its own cron: it needs no fresh data (the horizon has
+      // already elapsed and the bars are cached), and a missed winner belongs in front of the
+      // operator at the same time as the rest of the morning's evidence.
+      await runDecisionReview().catch((err) =>
+        console.error('[control-plane][decision-review] unhandled', err),
+      );
     }
     console.log('[control-plane][boot] run complete, exiting');
     await pool.end();

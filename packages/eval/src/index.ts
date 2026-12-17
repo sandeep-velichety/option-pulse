@@ -9,3 +9,4 @@ export * from './costs.js';
 export * from './verdict.js';
 export * from './diagnose.js';
 export * from './positions.js';
+export * from './counterfactual.js';

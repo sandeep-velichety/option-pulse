@@ -1,3 +1,4 @@
+import type { MarketSnapshot } from '@trading-council/contracts';
 import crypto from 'node:crypto';
 import { pool } from './db.js';
 import { STRATEGY_ID, SLEEVE_ID, CRYPTO_STRATEGY_ID, CRYPTO_SLEEVE_ID } from './council.js';
@@ -44,6 +45,12 @@ export async function ensureCryptoStrategy(): Promise<void> {
 export async function writeJournal(
   result: SessionResult,
   snapshotId: string,
+  /**
+   * The snapshot the decision was made against, for the thesis reference price. Optional so the
+   * existing call sites keep compiling, but WITHOUT it a decision records no reference price and
+   * the counterfactual scorer must report it as unresolvable — pass it.
+   */
+  snapshot?: MarketSnapshot,
 ): Promise<void> {
   // Pre-transaction: upsert prompt_versions (non-deferred FK from agent_runs)
   for (const run of result.agentRunRecords) {
@@ -106,10 +113,31 @@ export async function writeJournal(
     // Crypto tickers contain '/'. Previously every intent-less decision (all abstains) was labelled stock.
     const decisionStrategyId =
       result.pendingIntent?.strategy_id ?? (ticker.includes('/') ? CRYPTO_STRATEGY_ID : STRATEGY_ID);
+    // THE THESIS, recorded for every verdict including reject and abstain.
+    //
+    // Without this a refusal cannot be scored: nothing records what was refused, so the question
+    // "was blocking that trade right?" has no answer. The recommendation already carries the
+    // direction and horizon even when the council abstains, so the only genuinely new fact is the
+    // reference price.
+    //
+    // `direction: 'flat'` maps to NULL, not to a side. A flat call predicts nothing, so there is
+    // nothing to validate — scoring it as either right or wrong would be inventing a claim the
+    // council never made. The scorer reports those as `unresolvable` and excludes them from
+    // every rate.
+    const rec = result.recommendation;
+    const thesisSide =
+      rec == null || rec.direction === 'flat' ? null : rec.direction === 'long' ? 'buy' : 'sell';
+    // Denormalised deliberately: market_snapshots is pruned on a retention schedule, so reading
+    // this back through snapshot_id would lose it exactly for the older decisions whose outcomes
+    // are finally knowable.
+    const refPrice = snapshot?.symbols?.[ticker]?.last ?? null;
+    const bracket = result.pendingIntent?.bracket ?? null;
+
     await client.query(
       `INSERT INTO decisions (
-         decision_id, strategy_id, snapshot_id, ticker, verdict, verdict_reason, gate_result
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+         decision_id, strategy_id, snapshot_id, ticker, verdict, verdict_reason, gate_result,
+         thesis_side, thesis_ref_price, thesis_horizon_days, thesis_target, thesis_stop
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [
         decisionId,
         decisionStrategyId,
@@ -118,6 +146,11 @@ export async function writeJournal(
         dbVerdict,
         result.verdictReason,
         result.gateResult ? JSON.stringify(result.gateResult) : null,
+        thesisSide,
+        refPrice,
+        rec?.horizon_days ?? null,
+        bracket?.take_profit_price ?? null,
+        bracket?.stop_loss_price ?? null,
       ],
     );
 

@@ -1952,6 +1952,65 @@ a genuine crisis (HY OAS 9%, VIX 50) is asserted to still stand down to zero.
 
 413 tests passing, typecheck clean.
 
+### 2026-12-17 (cont'd) — Scoring the council on the trades it REFUSED
+
+**Request:** validate every call — approved, rejected and abstained — against whether the thesis
+was right. The framing, which is correct: a refusal is a SUCCESS when the thesis it blocked would
+have lost, and a FAILURE when that thesis would have won.
+
+**The blocker was foundational: `decisions` recorded the verdict but not the prediction.** For an
+approval the thesis survives in `trade_intents`. For a reject or an abstain **nothing survived** —
+no direction, no horizon, no reference price; `gate_result` holds the gate's objections, not the
+claim being judged. So the larger half of the council's behaviour has never been measurable, and
+the question "was refusing that right?" had no answer in principle, not merely in practice.
+
+**What already existed and what did not.** `StockRecommendation` already carries `direction`,
+`horizon_days`, `thesis` and `invalidation_condition`, and it is produced even when the council
+abstains. The only genuinely missing fact was the price at decision time.
+
+**Migration 011** adds `thesis_side`, `thesis_ref_price`, `thesis_horizon_days`, `thesis_target`,
+`thesis_stop` to `decisions`, and a `decision_reviews` table. Two decisions worth recording:
+
+- **`thesis_ref_price` is denormalised, not read back through `snapshot_id`.** `market_snapshots`
+  is pruned on a retention schedule (007), so the reference price would vanish precisely for the
+  older decisions whose outcomes are finally knowable. A review system that loses its oldest
+  evidence first biases every aggregate toward recent, unresolved calls.
+- **`direction: 'flat'` maps to NULL, not to a side.** A flat call predicts nothing; scoring it
+  either way would invent a claim the council never made. Reported as `unresolvable` and excluded
+  from every rate.
+
+**`packages/eval/src/counterfactual.ts`** (20 tests) does the scoring. Design points:
+
+- **Path-dependent, pessimistically.** A thesis with a target and a stop is right only if the
+  target came FIRST. A trade that stops out and then rallies was a loss — the stop would have
+  closed it — and scoring the horizon's closing price alone would credit theses that never
+  survived to see it. **A bar touching both levels resolves as the STOP**: daily bars carry no
+  intrabar sequence, so the order is genuinely unknown, and resolving the ambiguity toward the
+  winner would inflate every result in the flattering direction.
+- **The same cost model as settled trades** (`applyCosts`), not a second laxer one. Scoring
+  counterfactuals gross while real trades are scored net would make every refused trade look
+  better than every taken one and render the comparison meaningless.
+- **Precision and recall, never accuracy.** Accuracy rewards a gate that approves nothing: refuse
+  everything in a market where most theses fail and accuracy looks excellent while the system
+  earns nothing. `blockedMeanReturn` is the number that catches this, and the resolver warns
+  explicitly when the refused theses were profitable on average.
+- Bars are taken **strictly after** the decision date. A bar from the decision day includes price
+  action that preceded the call, and crediting a thesis with a move it was made after is lookahead
+  in the one direction that flatters it.
+
+**A wrong justification found and corrected along the way.** A test asserting "+0.2% does not
+survive a round trip" failed. The test was wrong — but it exposed worse: the comment on
+`recoveryProfitFraction` claimed "a round trip costs ~80bp all-in, so a 0.5% profit exit nets a
+LOSS". **Measured, the shared cost model charges ~4bp** (MIN_SLIPPAGE_BPS 2 per side), so 0.5%
+nets about +0.46% — a real if small profit. Wrong by a factor of twenty. The 2% value is kept on
+an honest rationale (a 46bp exit is not wrong, it is not worth spending the ladder's one add on,
+and the 2bp floor is calibrated on calm large-caps rather than the tape that put a position 20%
+down). Same class of error as the "Check FRED_API_KEY" warning: a plausible number in a comment,
+never measured, steering later decisions.
+
+433 tests passing, typecheck clean. **Migration 011 is not yet applied** — it needs running
+against Supabase before any thesis is recorded.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

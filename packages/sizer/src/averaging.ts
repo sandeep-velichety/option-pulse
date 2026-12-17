@@ -215,9 +215,19 @@ export const STOCK_MANAGE_CONFIG: ManageConfig = {
   // After an add, escape rather than hold out for the +30% target. The point of averaging is to
   // get out of trouble, so the ladder below fires long before take_profit can.
   //
-  // 2%, not the crypto 0.5%: a round trip on a wide-spread name costs ~80bp all-in, so a 0.5%
-  // "profit" exit nets a LOSS. 2% clears realistic friction with room to spare and still gets out
-  // quickly. Raise it only if you would rather ride an averaged position for a real gain.
+  // 2%, not the crypto 0.5%.
+  //
+  // CORRECTION (2026-12-17): this comment previously justified the 2% by claiming a round trip
+  // "costs ~80bp all-in, so a 0.5% profit exit nets a LOSS". That figure was wrong. The shared
+  // cost model (`packages/eval/costs.ts`: MIN_SLIPPAGE_BPS 2 per side) charges ~4bp round trip on
+  // a liquid name, so 0.5% would net about +0.46% — a real if small profit, not a loss.
+  //
+  // The 2% is kept, on an honest rationale: a 0.5% exit is not WRONG, it is not worth the trade.
+  // Taking a position off for 46bp after it has been underwater enough to need averaging spends
+  // the ladder's one add for almost nothing, and leaves no room for the slippage a stressed name
+  // actually shows (the 2bp floor is calibrated on calm large-caps, not on the kind of tape that
+  // put the position 20% down in the first place). Raise it only if you would rather ride an
+  // averaged position for a larger gain.
   recoveryProfitFraction: 0.02,
   // A stalled recovery: accept 3% below the LOWERED average. After an add at -20% that is roughly
   // -11% against the original entry — the loss cut by about half, which is the goal.

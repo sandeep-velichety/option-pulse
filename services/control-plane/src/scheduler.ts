@@ -317,7 +317,7 @@ export async function runCycle(): Promise<void> {
     );
 
     stage = 'journal';
-    await writeJournal(result, snap.snapshotId);
+    await writeJournal(result, snap.snapshotId, snap.snapshot);
     clog('stock', cycleId, 'done', {
       verdict: result.councilVerdictEnum,
       reason: result.verdictReason,
@@ -403,7 +403,7 @@ export async function runCryptoCycle(): Promise<void> {
     );
 
     stage = 'journal';
-    await writeJournal(result, snapshotData.snapshotId);
+    await writeJournal(result, snapshotData.snapshotId, snapshotData.snapshot);
     clog('crypto', cycleId, 'done', {
       verdict: result.councilVerdictEnum,
       reason: result.verdictReason,
