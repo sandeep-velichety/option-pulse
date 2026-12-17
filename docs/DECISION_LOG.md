@@ -2052,6 +2052,23 @@ New `services/control-plane/src/position-state.ts` derives it from existing tabl
 Limits: entry dates before the database reset are unknown, so highs before it are not seen; exits
 still run once per weekday. 441 tests passing.
 
+### 2026-12-17 (cont'd) — Broker-held trailing stops for shorts
+
+MSFT (-30) and NVDA (-52) had no exit logic at all: `managePosition` is long-only and Alpaca had no
+open orders. `execution` now keeps one GTC trailing buy-stop per unprotected short, checked every
+minute (`short-stops.ts`, pure logic in `short-stop-plan.ts`).
+
+- Trails 10% above the lowest price since placement (`SHORT_STOP_TRAIL_PERCENT`), tightened so the
+  first stop risks at most 20% above entry or 2% of NAV. Held by the broker, not once a day.
+- Orphaned stops are cancelled: a buy-stop outliving its short would open a long.
+- Orders are read before positions, two sweeps must agree before placing, and the order id repeats
+  within 10 minutes, so overlapping deploys cannot double up.
+- Shorts with any other open buy order (bracket legs) are left alone. `SHORT_STOPS_ENABLED=false`
+  turns the sweep off.
+
+Limits: regular hours only, so an overnight gap can fill past the stop; no fixed profit target; stop
+fills have no trade intent, so they alert but are not scored, and positions refresh at 16:35 ET.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

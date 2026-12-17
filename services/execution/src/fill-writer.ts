@@ -4,6 +4,7 @@ import { alpaca } from './alpaca.js';
 import { pool } from './db.js';
 import { sendAlert, fmtUsd } from '@trading-council/alerts';
 import { writePostMortem } from './post-mortem-writer.js';
+import { SHORT_STOP_PREFIX } from './short-stop-plan.js';
 
 /** exit_reason values the control-plane writes into trade_intents.bracket for exit intents. */
 const EXIT_REASONS = new Set(['stop_loss', 'take_profit', 'time_exit', 'recovery', 'loss_reduction']);
@@ -85,6 +86,13 @@ export async function handleFill(update: TradeUpdate): Promise<void> {
   );
 
   if (orderResult.rows.length === 0) {
+    if (clientOrderId.startsWith(SHORT_STOP_PREFIX)) {
+      // Placed by short-stops, so it has no trade intent. Positions refresh at the EOD reconcile.
+      const msg = `${update.event}: bought ${update.qty ?? '?'} ${String(update.order['symbol'] ?? '')} at ${update.price ?? '?'}`;
+      console.warn(`[execution] short stop triggered, ${msg}`);
+      await sendAlert('Short stop triggered', msg).catch(() => {});
+      return;
+    }
     console.warn(
       `[execution] fill-writer: order not found for client_order_id=${clientOrderId}, ignoring (non-council order)`,
     );
