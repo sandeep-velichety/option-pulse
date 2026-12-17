@@ -7,7 +7,7 @@ if (process.env['ANTHROPIC_API_KEY'] || process.env['ALPACA_KEY'] || process.env
 import express from 'express';
 import pg from 'pg';
 import crypto from 'node:crypto';
-import { renderDecisionsPage, VERDICTS } from './decisions-page.js';
+import { esc, renderDecisionsPage, VERDICTS } from './decisions-page.js';
 import { renderBriefPage } from './brief-page.js';
 import type { BriefRow } from './brief-page.js';
 import type { DecisionRow } from './decisions-page.js';
@@ -197,6 +197,27 @@ app.get('/', async (_req, res) => {
       pool.query('SELECT positions, total_market_value_usd, as_of FROM positions_snapshot ORDER BY as_of DESC LIMIT 1'),
     ]);
 
+    // Queried apart from the rest: without migration 012 this section is empty, not the whole page.
+    let reversalNote = 'No warnings in the last 3 days';
+    const reversals = await pool.query<{
+      detected_at: Date; symbol: string; held_side: string; level: string; signals: string[];
+      headlines: Array<{ headline: string }>; price: string;
+    }>(`SELECT detected_at, symbol, held_side, level, signals, headlines, price::text
+          FROM reversal_signals WHERE detected_at > now() - interval '3 days'
+         ORDER BY detected_at DESC LIMIT 20`).then((r) => r.rows).catch((err) => {
+      console.error('[ops-web] reversal_signals unavailable', err);
+      reversalNote = 'Warnings unavailable: the reversal_signals table cannot be read (is migration 012 applied?)';
+      return [];
+    });
+    const reversalRows = reversals.map((r) => `
+      <tr>
+        <td>${esc(r.symbol)}</td><td>${esc(r.held_side)}</td>
+        <td style="color:${r.level === 'alert' ? '#ef4444' : '#f59e0b'}">${esc(r.level)}</td>
+        <td>$${Number(r.price).toFixed(2)}</td>
+        <td>${esc(r.signals.join(', '))}${r.headlines.map((h) => `<br><span style="color:#94a3b8">${esc(h.headline)}</span>`).join('')}</td>
+        <td style="font-size:11px;color:#9ca3af">${r.detected_at.toLocaleString()}</td>
+      </tr>`).join('');
+
     const nav = navR.rows[0];
     const pos = posR.rows[0];
     const navUsd = nav ? parseFloat(nav.nav_usd) : null;
@@ -301,6 +322,12 @@ app.get('/', async (_req, res) => {
   ${positions.length === 0 ? '<p style="color:#475569;padding:12px">No open positions</p>' : `
   <table><thead><tr><th>Ticker</th><th>Qty</th><th>Avg Entry</th><th>Market Value</th><th>Unrealized P&L</th></tr></thead>
   <tbody>${positionRows}</tbody></table>`}
+</section>
+
+<section>
+  <h2>Reversal Warnings (held positions)</h2>
+  ${reversalRows ? `<table><thead><tr><th>Ticker</th><th>Held</th><th>Level</th><th>Price</th><th>Signals</th><th>Time</th></tr></thead>
+  <tbody>${reversalRows}</tbody></table>` : `<p style="color:#475569;padding:12px">${reversalNote}</p>`}
 </section>
 
 <section>

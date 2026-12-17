@@ -2069,6 +2069,28 @@ minute (`short-stops.ts`, pure logic in `short-stop-plan.ts`).
 Limits: regular hours only, so an overnight gap can fill past the stop; no fixed profit target; stop
 fills have no trade intent, so they alert but are not scored, and positions refresh at 16:35 ET.
 
+### 2026-12-17 (cont'd) — Reversal watch on held positions, every 10 minutes
+
+Asked for: a news tracker plus day-trader to spot reversals, held positions only. The trailing stops
+react to price alone. `execution` now runs `reversal-watch.ts` every 10 minutes over open positions
+(no watchlist, no market scan; dust under $25 skipped).
+
+- **Chart:** the day-trader setups on daily closes and on 30-minute closes, each with the live price
+  appended. Shorts use the bullish setups; longs use bearish mirrors written here
+  (`packages/screen/src/reversal.ts`). Stocks only while the market is open.
+- **News:** Alpaca news tagged to the held tickers, 24h lookback, at all hours. Tone comes from
+  keyword rules on events, not a model: `execution` may not hold an LLM key. Price words are
+  excluded because they restate the chart.
+- **Levels:** one source is `watch` (recorded only). Two agreeing sources (chart + news, or both
+  timeframes) is `alert`. Each distinct signal set is recorded once per ET day.
+- **It never trades.** The setups and rules have no measured edge; `reversal_signals` (migration 012)
+  stores the price at each warning so that can be checked before anything acts on them.
+- Shown on the ops-web home page. `REVERSAL_WATCH_ENABLED=false` turns it off. Without migration 012
+  it still runs and alerts, but warnings are not stored.
+
+Limits: the keyword rules leave many headlines unclassified; intraday bars are IEX only; alerts reach
+only the logs until a webhook or Resend key is set on `execution`.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
@@ -2095,7 +2117,8 @@ Database: Supabase Pro, Supavisor session-mode pooling.
 | Crypto exits & cost-averaging | **Code done, dry-run** — `CRYPTO_EXIT_DRY_RUN` / `CRYPTO_AVERAGING_DRY_RUN` default `true`; nothing exits until deliberately flipped |
 | Expert-signal feed (manual paste) | **Built and pushed, unproven** — 26 tests against a stubbed model, never run against a live one; migration 003 not applied |
 | Morning brief (`packages/brief` + migration 006) | **Logic + schema complete, tested (31 tests), unwired** — no 08:00 cron, no narrative call, no `/brief` route. Alpaca's own news API closes the stock-news gap on existing credentials |
-| Screening (`packages/screen`) | **Code complete, tested (34 tests), unwired** — five day-trader setups as pure functions over daily closes. Candidate generators, not believed edges; needs the daily-bars split before it can run over a real universe |
+| Screening (`packages/screen`) | **Wired for held-position reversal checks (2026-12-17); still unwired as a candidate finder** — five day-trader setups as pure functions over closes. Candidate generators, not believed edges; needs the daily-bars split before it can run over a real universe |
+| Reversal watch (held positions) | **Wired, alert-only** — every 10 min in `execution`, chart setups plus news. Unproven; needs migration 012 to store warnings |
 | Regime scoring (`packages/regime`) | **Code complete, tested (44 tests), UNVALIDATED and unwired** — `macro-regime-v1` (bonds/credit/VIX) and `geopolitical-regime-v1` (Fed GPR index). Emit size multipliers, not trades. No backtest harness yet, so no evidence either way |
 | Stock risk strategy (+30% / -20% + averaging escape) | **Wired and deployed, DRY RUN** — `runStockExits` runs at the start of every stock cycle; managed exits route through Alpaca's close-position endpoint so bracket legs are cancelled. Set `STOCK_EXIT_DRY_RUN=false` to arm |
 | Evaluation layer (`packages/eval` + migrations 005/009) | **WIRED** — `writeOutcomes` runs every stock cycle, scoring closed positions with costed P&L, benchmark and diagnosis. 65 tests. Needs migration 009 applied |

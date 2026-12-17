@@ -32,6 +32,7 @@ import cron from 'node-cron';
 import { reportIfAlpacaAuth } from './alpaca-auth.js';
 import { pool } from './db.js';
 import { syncShortStops } from './short-stops.js';
+import { watchReversals } from './reversal-watch.js';
 import { claimAndSubmit } from './claim-loop.js';
 import { writeSnapshot, writeCryptoSnapshot } from './snapshot-writer.js';
 import { writeNews } from './news-writer.js';
@@ -115,6 +116,10 @@ writeCryptoSnapshot().catch((err) => {
 // Protective stops for shorts: checked every minute, held by the broker in between.
 cron.schedule('* * * * *', () => { void syncShortStops(); });
 void syncShortStops();
+
+// News and chart reversal check on HELD positions only. Alerts; never trades.
+cron.schedule('*/10 * * * *', () => { void watchReversals(); });
+void watchReversals();
 
 // EOD reconciliation: 4:35 PM ET on weekdays
 cron.schedule(

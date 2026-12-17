@@ -6,3 +6,4 @@
  * question for packages/eval, which refuses to answer below 30 settled trades.
  */
 export * from './setups.js';
+export * from './reversal.js';

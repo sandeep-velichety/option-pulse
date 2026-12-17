@@ -24,16 +24,28 @@ export const NEWS_LOOKBACK_HOURS = 20;
 /** Alpaca caps page size; this is plenty for one brief and keeps the call cheap. */
 export const NEWS_LIMIT = 50;
 
+export interface NewsRow {
+  id: number; headline: string; summary: string | null; source: string; author: string | null;
+  url: string | null; symbols: string[]; createdAt: Date;
+}
+
 export async function writeNews(): Promise<void> {
-  const start = new Date(Date.now() - NEWS_LOOKBACK_HOURS * 3600_000);
+  await fetchAndStoreNews({
+    start: new Date(Date.now() - NEWS_LOOKBACK_HOURS * 3600_000), excludeContentless: true,
+  });
+}
+
+/** Fetch, store and return news; `symbols` is comma-separated. Null means the fetch failed. */
+export async function fetchAndStoreNews(
+  query: { start: Date; symbols?: string; excludeContentless?: boolean },
+): Promise<NewsRow[] | null> {
 
   let items: Array<Record<string, unknown>> = [];
   try {
     const resp = await alpaca.marketData.news.news({
-      start,
+      ...query,
       sort: 'desc',
       limit: NEWS_LIMIT,
-      excludeContentless: true,
     });
     items = ((resp as { news?: unknown[] }).news ?? []) as Array<Record<string, unknown>>;
   } catch (err) {
@@ -42,15 +54,15 @@ export async function writeNews(): Promise<void> {
       `[execution] news fetch failed (brief will warn about the gap): ` +
         `${err instanceof Error ? err.message : String(err)}`,
     );
-    return;
+    return null;
   }
 
   if (items.length === 0) {
     console.log('[execution] news: 0 items returned');
-    return;
+    return [];
   }
 
-  const rows = items
+  const rows: NewsRow[] = items
     .map((n) => ({
       id: Number(n['id']),
       headline: typeof n['headline'] === 'string' ? n['headline'] : '',
@@ -65,7 +77,7 @@ export async function writeNews(): Promise<void> {
 
   if (rows.length === 0) {
     console.log(`[execution] news: ${items.length} item(s) returned, none usable`);
-    return;
+    return [];
   }
 
   try {
@@ -99,4 +111,5 @@ export async function writeNews(): Promise<void> {
       `[execution] news insert failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  return rows;
 }
