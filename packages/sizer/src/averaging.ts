@@ -265,11 +265,10 @@ export interface ManageInput {
   /** Daily closes oldest → newest; the last element may be today's partial bar. */
   recentCloses?: ReadonlyArray<number>;
   /**
-   * Lowest and highest price seen SINCE ENTRY. Both optional: when absent they fall back to the
-   * `recentCloses` window, which is an approximation — that window may not reach back to entry,
-   * so a long-held position's true excursion can be understated. Supplying them explicitly is
-   * better, and the fallback is there so the mechanisms still work rather than silently not
-   * firing when the caller has no excursion tracking yet.
+   * Lowest and highest price seen SINCE ENTRY (or since the last add, which resets the average).
+   * When absent, only the current price is used. They must NOT fall back to `recentCloses`: that
+   * window includes prices from before the position was opened, and doing so sold a flat position
+   * in full because the stock had once traded higher.
    */
   lowestSinceEntry?: number | null;
   highestSinceEntry?: number | null;
@@ -314,15 +313,9 @@ export function managePosition(
   const adds = Math.max(0, i.adds);
   const refPrice = ok(i.lastAddPrice) ? i.lastAddPrice : avg;
 
-  // Excursions since entry. Fall back to the recentCloses window when the caller has no explicit
-  // tracking — approximate, and noted as such in ManageInput.
-  const closesWindow = i.recentCloses ?? [];
-  const lowSince = ok(i.lowestSinceEntry)
-    ? i.lowestSinceEntry
-    : (closesWindow.length > 0 ? Math.min(...closesWindow, last) : last);
-  const highSince = ok(i.highestSinceEntry)
-    ? i.highestSinceEntry
-    : (closesWindow.length > 0 ? Math.max(...closesWindow, last) : last);
+  // Excursions since entry. Never inferred from recentCloses — see ManageInput.
+  const lowSince = ok(i.lowestSinceEntry) ? Math.min(i.lowestSinceEntry, last) : last;
+  const highSince = ok(i.highestSinceEntry) ? Math.max(i.highestSinceEntry, last) : last;
   const worstDrawdown = 1 - lowSince / avg;   // positive when it has been underwater
   const peakGain = highSince / avg - 1;       // positive when it has been in profit
 

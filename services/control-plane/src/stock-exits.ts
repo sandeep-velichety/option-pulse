@@ -3,6 +3,7 @@ import type { MarketSnapshot } from '@trading-council/contracts';
 import { managePosition, STOCK_MANAGE_CONFIG } from '@trading-council/sizer';
 import { pool } from './db.js';
 import { writeExitIntent, writeAddIntent } from './journal.js';
+import { loadPositionSnapshots, loadPositionState } from './position-state.js';
 
 /**
  * Stock position management: the +30% / -20% strategy, finally given a caller.
@@ -67,10 +68,8 @@ export async function runStockExits(snapshot: MarketSnapshot, snapshotId: string
   const exitDry = process.env['STOCK_EXIT_DRY_RUN'] !== 'false';
   const addDry = process.env['STOCK_AVERAGING_DRY_RUN'] !== 'false';
 
-  const posRow = await pool.query<{ positions: unknown }>(
-    `SELECT positions FROM positions_snapshot ORDER BY as_of DESC LIMIT 1`,
-  );
-  const held = parseHeldStocks(posRow.rows[0]?.positions);
+  const snapshots = await loadPositionSnapshots();
+  const held = parseHeldStocks(snapshots[0]?.positions);
   if (held.length === 0) return;
 
   const navRow = await pool.query<{
@@ -93,6 +92,12 @@ export async function runStockExits(snapshot: MarketSnapshot, snapshotId: string
       continue;
     }
 
+    const state = await loadPositionState(snapshots, pos.ticker, last);
+    if (state.inFlight !== null) {
+      console.log(`[stock-exits] ${pos.ticker}: a ${state.inFlight} intent is still in flight, skipping`);
+      continue;
+    }
+
     // Daily closes oldest -> newest, which is what the stabilisation check expects.
     const recentCloses = (sym?.bars_1d ?? [])
       .map((b) => b.c)
@@ -107,11 +112,14 @@ export async function runStockExits(snapshot: MarketSnapshot, snapshotId: string
         haltLevel,
         drawdownFraction,
         dailyPnlUsd,
-        // Ladder state is not yet tracked per stock position: treated as un-averaged, which means
-        // the first add is always available and `finalStopFraction` never applies. Tightening this
-        // needs an adds counter keyed by position — noted rather than silently assumed correct.
-        adds: 0,
-        lastAddPrice: null,
+        adds: state.adds,
+        derisks: state.derisks,
+        lastAddPrice: state.lastAddPrice,
+        lastAddAt: state.lastAddAt,
+        highestSinceEntry: state.highestSinceEntry,
+        lowestSinceEntry: state.lowestSinceEntry,
+        // `openedAt` is deliberately NOT passed: it would switch on the calendar time exit, which
+        // has never applied to stocks and is a strategy decision rather than a bug fix.
         prevClose: typeof sym?.prev_close === 'number' ? sym.prev_close : null,
         volumeZ: typeof sym?.volume_z_20d === 'number' ? sym.volume_z_20d : null,
         recentCloses,
@@ -152,7 +160,7 @@ export async function runStockExits(snapshot: MarketSnapshot, snapshotId: string
       //
       // ONE CONSEQUENCE TO KNOW: that path cancels the symbol's open orders first, so if the
       // entry's bracket legs are live they go away and the REMAINING shares keep no broker-side
-      // stop. The remainder stays managed in software — this function runs every stock cycle and
+      // stop. The remainder stays managed in software — this function runs once per weekday and
       // still applies hardStopFraction to it — but the protection is ours, not Alpaca's. Logged
       // explicitly rather than left for someone to discover from an unprotected position.
       const sellQty = Math.floor(decision.sellQty ?? 0);

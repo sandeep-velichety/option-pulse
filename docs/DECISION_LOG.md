@@ -2011,6 +2011,47 @@ never measured, steering later decisions.
 433 tests passing, typecheck clean. **Migration 011 is not yet applied** — it needs running
 against Supabase before any thesis is recorded.
 
+### 2026-12-17 (cont'd) — Architecture diagram, and four defects found while checking it
+
+Added `docs/architecture.html`. Checking its labels against code and production corrected several
+claims in the entries above. None of the four defects below is fixed yet.
+
+1. **Migration 011 is not applied, but `66ab19d` is live.** Production has 0 of 5 `thesis_*`
+   columns, and `writeJournal` inserts into them, so council decisions cannot be journalled (and no
+   intent is written) until `packages/db/manual/apply_011_decision_thesis.sql` is run.
+2. **Trailing stop and break-even escape use pre-entry prices.** `runStockExits` passes no
+   `highestSinceEntry`/`lowestSinceEntry`, so the 30-bar fallback applies. Reproduced: entry 100,
+   price 100, old high 130 -> full exit as `trailing_stop`. **Do not set
+   `STOCK_EXIT_DRY_RUN=false` until this is fixed.** This reverses the earlier advice to arm it.
+3. **`maxDerisks` is not enforced.** `runStockExits` never passes `derisks`, so a position can be
+   halved on every run.
+4. **The regime multiplier does not affect sizing.** `size_multiplier` is only stored in and shown
+   on the brief. The claims that x0 halted new positions and x0.25 allowed quarter size were wrong.
+
+Also: stock exits run once per weekday (14:30 UTC cron), not continuously.
+
+**Update, 05:44 UTC:** item 1 is resolved. Migration 011 was applied by hand and verified in
+production (table present, cp_role can insert, RLS off) before any council run hit the gap.
+
+### 2026-12-17 (cont'd) — Stock exits now remember the position they manage
+
+Fixes defects 2 and 3 from the previous entry. Both had one cause: `runStockExits` kept no state.
+New `services/control-plane/src/position-state.ts` derives it from existing tables (no migration):
+
+- **Holding start** from `positions_snapshot`, walking back until the ticker is absent.
+- **High/low since entry** from `daily_bars` closes strictly after that day. `managePosition` no
+  longer infers them from `recentCloses`; missing history means the mechanism waits, never fires.
+- **The window restarts at an add.** The add lowers the average, so an older high would have tripped
+  the trailing stop straight after averaging.
+- **Adds and de-risks** counted from submitted intents in this holding. `adds` was hardcoded to 0,
+  so averaging could also have repeated on every run.
+- **In-flight check**, as crypto already had.
+- `writeManagedIntent` labelled stock exits with the crypto strategy; now chosen by ticker.
+
+`openedAt` is deliberately not passed: it would enable a calendar time exit stocks never had.
+Limits: entry dates before the database reset are unknown, so highs before it are not seen; exits
+still run once per weekday. 441 tests passing.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
@@ -2073,3 +2114,5 @@ resolved; re-check production before trusting this list.
 **Standing lesson from November.** The council "worked" for days while 100% of its stock output failed
 downstream, and died for two days without anyone noticing. Monitor intent *outcomes* and fills, not decision
 counts; a green cron is not a working system.
+
+**Open as of 2026-12-17:** stock exits remain in dry-run pending a decision to arm them; regime multiplier is not connected to sizing.

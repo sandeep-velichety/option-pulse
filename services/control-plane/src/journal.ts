@@ -2,6 +2,7 @@ import type { MarketSnapshot } from '@trading-council/contracts';
 import crypto from 'node:crypto';
 import { pool } from './db.js';
 import { STRATEGY_ID, SLEEVE_ID, CRYPTO_STRATEGY_ID, CRYPTO_SLEEVE_ID } from './council.js';
+import { isCryptoTicker } from './tickers.js';
 import type { SessionResult } from './types.js';
 
 function etTodayISO(): string {
@@ -237,10 +238,14 @@ export interface ManagedIntentParams {
  * (crypto orders are plain market orders).
  */
 async function writeManagedIntent(side: 'buy' | 'sell', p: ManagedIntentParams): Promise<string> {
+  // Stocks are managed through here too; labelling them crypto would misfile their results.
+  const isCrypto = isCryptoTicker(p.ticker);
+  const strategyId = isCrypto ? CRYPTO_STRATEGY_ID : STRATEGY_ID;
+  const sleeveId = isCrypto ? CRYPTO_SLEEVE_ID : SLEEVE_ID;
   const decisionId = crypto.randomUUID();
   const intentId = crypto.randomUUID();
   const clientOrderId = deterministicClientOrderId(
-    CRYPTO_STRATEGY_ID,
+    strategyId,
     p.ticker,
     side,
     etTodayISO(),
@@ -267,7 +272,7 @@ async function writeManagedIntent(side: 'buy' | 'sell', p: ManagedIntentParams):
        VALUES ($1, $2, $3, $4, 'approve', $5, NULL)`,
       [
         decisionId,
-        CRYPTO_STRATEGY_ID,
+        strategyId,
         p.snapshotId,
         p.ticker,
         `${isAdd ? 'averaging:add' : `exit:${p.reason}`} — ${p.detail}`,
@@ -289,8 +294,8 @@ async function writeManagedIntent(side: 'buy' | 'sell', p: ManagedIntentParams):
         p.qty.toFixed(8),
         notional.toFixed(2),
         JSON.stringify(bracket),
-        CRYPTO_SLEEVE_ID,
-        CRYPTO_STRATEGY_ID,
+        sleeveId,
+        strategyId,
         JSON.stringify({
           nav_at_decision: p.navUsd,
           edge: 0,

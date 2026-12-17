@@ -477,10 +477,12 @@ describe("STOCK_MANAGE_CONFIG — break-even escape", () => {
     expect(r.reason).not.toBe("breakeven_escape");
   });
 
-  it("falls back to the recentCloses window when no excursion is supplied", () => {
-    // Approximate rather than silently not firing: the window low of 89 is -11%.
-    const r = managePosition(underwater(102.5, { lowestSinceEntry: null }), cfg);
-    expect(r.reason).toBe("breakeven_escape");
+  it("never infers excursions from recentCloses, which include prices from before entry", () => {
+    const low = managePosition(underwater(102.5, { lowestSinceEntry: null }), cfg);
+    expect(low.action).toBe("hold");
+    const high = managePosition(
+      underwater(100, { lowestSinceEntry: null, recentCloses: [130, 125, 118, 110, 104, 101, 100] }), cfg);
+    expect(high.action).toBe("hold");
   });
 
   it("is disabled for crypto, so existing behaviour is untouched", () => {
