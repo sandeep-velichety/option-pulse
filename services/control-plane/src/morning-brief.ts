@@ -1,4 +1,5 @@
 import { pool } from './db.js';
+import { scoreMacroRegime, fetchMacroSeries } from '@trading-council/regime';
 import { composeBrief, narrativeInstruction } from '@trading-council/brief';
 import type { Headline, MorningBrief, PositionLine } from '@trading-council/brief';
 import { anthropic, ANTHROPIC_MODEL, computeAnthropicCost } from './anthropic-client.js';
@@ -143,9 +144,6 @@ export async function runMorningBrief(): Promise<void> {
     const [market, positions, news] = await Promise.all([loadMarket(), loadPositions(), loadNews()]);
     const watchlist = (process.env['WATCH_SYMBOLS'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
-    // Regime inputs are not yet wired: FRED series and the GPR download are a follow-up. Passing
-    // null is deliberate and honest — composeBrief emits an explicit warning naming the gap
-    // rather than presenting a brief that looks complete because the macro section is simply absent.
     // NAV for the position audit. Falls back to the summed position values when nav_history is
     // empty, which is better than auditing against 0 and reporting "cannot audit".
     const navRow = await pool.query<{ nav_usd: string }>(
@@ -154,8 +152,37 @@ export async function runMorningBrief(): Promise<void> {
     const navUsd = Number(navRow.rows[0]?.nav_usd)
       || positions.reduce((sum, p) => sum + Math.abs(p.marketValue), 0);
 
+    // MACRO REGIME. Fetched here rather than in `execution` because FRED is a public data source
+    // needing no broker credential, so the hard invariant does not apply — and the brief is the
+    // only consumer. The GEOPOLITICAL regime stays null: the GPR index publishes as .xls, which
+    // needs a spreadsheet parser this repo does not have. Left explicitly unwired rather than
+    // half-built, and the brief names it as a gap.
+    let macro: ReturnType<typeof scoreMacroRegime> | null = null;
+    const fredKey = process.env['FRED_API_KEY'];
+    if (!fredKey) {
+      console.warn('[brief] FRED_API_KEY is not set on this service — macro regime will be unavailable');
+    } else {
+      try {
+        const fetched = await fetchMacroSeries(fredKey);
+        if (fetched.failures.length > 0) {
+          console.warn(`[brief] some FRED series failed: ${fetched.failures.join('; ')}`);
+        }
+        if (Object.keys(fetched.series).length > 0) {
+          macro = scoreMacroRegime(fetched.series);
+          clog('brief', briefDate, 'macro', {
+            label: macro.label, score: macro.score, as_of: fetched.asOf,
+            legs: Object.keys(fetched.series).length, failures: fetched.failures.length,
+          });
+        }
+      } catch (err) {
+        // A FRED outage must not take the whole brief down — the market table, news and position
+        // audit are all still worth publishing without it.
+        console.error(`[brief] macro regime fetch failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
     const brief = composeBrief({
-      briefDate, generatedAt: now, macro: null, geo: null,
+      briefDate, generatedAt: now, macro, geo: null,
       symbols: market, news, positions, watchlist, navUsd,
     });
 

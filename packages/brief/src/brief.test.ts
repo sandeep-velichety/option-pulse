@@ -176,9 +176,16 @@ describe('composeBrief', () => {
     expect(b.warnings).toEqual([]);
   });
 
-  it('warns when the macro regime is unavailable, naming the likely cause', () => {
+  it('warns when the macro regime is unavailable WITHOUT guessing at the cause', () => {
+    // This test used to assert the warning named FRED_API_KEY. That wording cost weeks: the key
+    // was set, and the real cause was that packages/regime was never called. A warning must not
+    // name a cause it cannot distinguish — it says what is missing and points at the service log.
+
     const b = composeBrief({ ...base, macro: regime('unavailable', 0.5) });
-    expect(b.warnings.join(' ')).toContain('FRED_API_KEY');
+    const w = b.warnings.join(' ');
+    expect(w).toContain('Macro regime unavailable');
+    expect(w).toContain('control-plane brief log');
+    expect(w).not.toContain('FRED_API_KEY');
   });
 
   it('warns when the geopolitical regime is unavailable', () => {

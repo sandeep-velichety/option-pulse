@@ -1859,6 +1859,53 @@ it to be discovered from an unprotected position.
 396 tests passing, typecheck clean. Crypto unchanged — `deriskAtLoss` is null in
 `DEFAULT_MANAGE_CONFIG`, asserted by a test.
 
+### 2026-12-16 (cont'd) — Why the macro regime never worked: it was never called
+
+**Reported as "still having an issue with macro economics". The cause was not configuration.**
+
+`packages/regime` was written on 2026-12-13 with 44 passing tests and then **never wired to
+anything**. `morning-brief.ts` passed `macro: null, geo: null` literally, with a comment saying
+the FRED fetch was "a follow-up". Every brief since has therefore carried "Macro regime
+unavailable" — not because a key was wrong, but because no code ever fetched a series or called
+`scoreMacroRegime`.
+
+**The warning text made this materially worse, and that is my doing.** It read:
+
+> Macro regime unavailable — bond/credit inputs missing or too short. **Check FRED_API_KEY.**
+
+The key was fine. It had been set on `execution` (for the snapshot VIX) and the operator checked
+it more than once on the strength of that sentence. A warning that names a likely cause it cannot
+actually distinguish does not help — it sends someone to re-verify working configuration while the
+real gap (a missing call) goes unexamined. **Rule taken from this: a warning states what is
+missing and points at the log; it does not guess at why.** The test that asserted the old wording
+("naming the likely cause") now asserts the opposite and carries the reason.
+
+**A second, independent reason it would have stayed broken even once wired:** the brief runs in
+`control-plane-brief`, a separate cron service from `execution`. Setting `FRED_API_KEY` on
+`execution` could never have reached it. Now declared in `render.yaml` on that service.
+
+**Fixed.** `packages/regime/src/fred.ts` (11 tests) fetches `T10Y2Y`, `BAMLH0A0HYM2` and `VIXCLS`
+concurrently and `morning-brief.ts` scores them. Decisions worth knowing:
+
+- Fetched from control-plane, not execution. FRED is a public source needing no broker
+  credential, so the hard invariant does not apply, and the brief is the only consumer.
+- **FRED's "." missing marker maps to null, never 0.** A market holiday is a gap, not a reading;
+  zero would drag every percentile and make a closed market look like a VIX collapse. Pinned by a
+  test.
+- **One failed series does not abort the rest.** `scoreMacroRegime` needs only MIN_INPUTS legs, so
+  two of three is a real reading; the failures are returned and logged by series id.
+- A FRED outage does not take the brief down — the market table, news and position audit are all
+  still worth publishing.
+- **TLT momentum is absent.** TLT is an ETF, not a FRED series, and the only price source here is
+  Alpaca, whose credential control-plane must never hold. Three of four legs, weight 7 of 8, well
+  past MIN_INPUTS. To restore it: add TLT to `WATCH_SYMBOLS` so `execution` caches its bars, then
+  read `daily_bars` — a DB read, not a broker call.
+- **Geopolitical stays null, deliberately.** The GPR index publishes as `.xls`, which needs a
+  spreadsheet parser this repo does not have. The brief now says that in as many words — "Not a
+  misconfiguration" — so it is not mistaken for another broken key.
+
+403 tests passing, typecheck clean.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

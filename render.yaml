@@ -137,6 +137,12 @@ services:
         value: "true"
       - key: RUN_MODE
         value: brief
+      # The macro regime is scored here, from three free FRED series. FRED is a public data
+      # source needing no broker credential, so this does not touch the hard invariant.
+      # Must be set on THIS service: the key was set on `execution` (for the snapshot VIX) and
+      # the brief runs in a separate cron, so it saw no key at all.
+      - key: FRED_API_KEY
+        sync: false
       - key: RESEND_API_KEY
         sync: false
       - key: ALERT_WEBHOOK_URL

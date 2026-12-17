@@ -8,3 +8,4 @@
 export * from './score.js';
 export * from './macro.js';
 export * from './geopolitical.js';
+export * from './fred.js';

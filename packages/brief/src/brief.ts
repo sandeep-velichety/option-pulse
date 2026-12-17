@@ -240,10 +240,20 @@ export function composeBrief(input: {
 
   const warnings: string[] = [];
   if (!input.macro || input.macro.label === 'unavailable') {
-    warnings.push('Macro regime unavailable — bond/credit inputs missing or too short. Check FRED_API_KEY.');
+    // Wording matters here. This said "Check FRED_API_KEY" while the real cause was that
+    // `packages/regime` was never called at all — which sent the operator to re-check a key that
+    // was already set, for weeks. A warning must not name a likely cause it cannot actually
+    // distinguish: say what is missing, and let the service log say why.
+    warnings.push(
+      'Macro regime unavailable — the bond/credit/VIX series were not scored. ' +
+        'See the control-plane brief log for whether the key is missing or the FRED fetch failed.',
+    );
   }
   if (!input.geo || input.geo.label === 'unavailable') {
-    warnings.push('Geopolitical regime unavailable — GPR series missing or stale.');
+    warnings.push(
+      'Geopolitical regime unavailable — the GPR index is not wired (it publishes as .xls, which ' +
+        'needs a spreadsheet parser this repo does not have). Not a misconfiguration.',
+    );
   }
   if (input.news.length === 0) {
     warnings.push('No news returned — "what happened in the world" is empty for this brief.');
