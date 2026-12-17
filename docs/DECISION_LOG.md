@@ -1906,6 +1906,52 @@ concurrently and `morning-brief.ts` scores them. Decisions worth knowing:
 
 403 tests passing, typecheck clean.
 
+### 2026-12-17 — Absolute-level guards: a percentile cannot tell "off the tights" from "crisis"
+
+**Found the moment the macro regime first ran on real data.** The brief scored -0.93, past
+`STAND_DOWN_SCORE`, giving `size_multiplier: 0` — a total halt on new positions. The legs:
+
+| series | value | contribution |
+|---|---|---|
+| T10Y2Y | 0.19 | -0.94 |
+| BAMLH0A0HYM2 | **3.91%** | **-1.00** |
+| VIXCLS | 25.4 | -0.83 |
+
+The credit leg is the problem. **HY OAS at 3.91% scored the maximum possible stress reading** —
+yet 3.91% is historically benign (2020 peaked near 10%, 2022 near 6%). All the percentile said was
+"spreads widened off a very tight base", because `percentileRank` only knows the last 252 trading
+days and the value topped that window.
+
+`percentileRank` remains right for the term spread, whose absolute level genuinely means nothing
+without context — that was the reasoning in `score.ts` and it still holds there. It is **wrong as
+the sole input for credit spreads and VIX**, where the absolute level is interpretable: 3.91% vs
+10% is a real difference and a percentile discards it. Two of three legs were being scored by a
+method structurally unable to distinguish a correction from a crisis.
+
+**Both fixes applied, as chosen: the guards and the threshold.** They compound deliberately, and
+the consequence is stated in the code — a macro-only stand-down is now hard to reach and needs
+near-unanimous extremes whose absolute levels also agree.
+
+`MACRO_ABSOLUTE_GUARDS` (`credit_spread` benign 5.0 / severe 8.0, `vix` benign 28 / severe 40),
+`BENIGN_MAX_MAGNITUDE` 0.5, `ELEVATED_MAX_CALM` 0.25, and `STAND_DOWN_SCORE` -0.75 -> **-0.90**.
+
+**The guard is SYMMETRIC, which was not in the original diagnosis and is the more dangerous half.**
+A percentile can claim maximal CALM just as wrongly as maximal stress: VIX 45 sitting at the
+bottom of a 45-80 range scores +1.00. Capping only the stress side would have licensed full
+position size in the aftermath of a crash — a worse failure than standing down too early, and
+invisible until it cost money. Both directions are capped, each with its own test.
+
+Thresholds are absolute levels, so they are written where they can be argued with rather than
+buried in a percentile. A capped leg carries a `note` reading
+`percentile -1.00 capped to -0.50 by absolute level 3.91`, so the brief never shows a number that
+nothing explains.
+
+Two tests pin the behaviour at both ends: the exact 2026-12-17 reading is reproduced and asserted
+to stay `risk_off` with a non-zero multiplier (the tape IS selling off — that part was right), and
+a genuine crisis (HY OAS 9%, VIX 50) is asserted to still stand down to zero.
+
+413 tests passing, typecheck clean.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

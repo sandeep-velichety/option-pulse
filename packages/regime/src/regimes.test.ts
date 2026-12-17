@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { scoreMacroRegime, MACRO_LOOKBACK as LOOKBACK, TLT_MOMENTUM_DAYS } from './macro.js';
+import {
+  scoreMacroRegime, MACRO_LOOKBACK as LOOKBACK, TLT_MOMENTUM_DAYS,
+  applyAbsoluteGuard, MACRO_ABSOLUTE_GUARDS, BENIGN_MAX_MAGNITUDE, ELEVATED_MAX_CALM,
+} from './macro.js';
 import { scoreGeopoliticalRegime, GEO_SECTOR_MAP } from './geopolitical.js';
 import { MULTIPLIER_UNAVAILABLE } from './score.js';
 
@@ -154,5 +157,78 @@ describe('scoreGeopoliticalRegime', () => {
   it('keeps the sector map fixed — it is a pre-registered variant, not a tunable', () => {
     expect(GEO_SECTOR_MAP.up).toEqual(['ITA', 'XAR', 'XLE', 'GLD', 'XLU']);
     expect(GEO_SECTOR_MAP.down).toEqual(['XLY', 'JETS', 'XRT']);
+  });
+});
+
+describe('absolute-level guards', () => {
+  const flat = (v: number, n = 252): Array<number | null> => Array.from({ length: n }, () => v);
+  /** A series that ends at its own maximum, so the percentile reads 1.00. */
+  const risingTo = (hi: number, n = 252): Array<number | null> =>
+    Array.from({ length: n }, (_, i) => (hi * (0.5 + (0.5 * i) / (n - 1))));
+
+  it('caps a maximal STRESS reading when the absolute level is benign', () => {
+    // The live case from 2026-12-17: HY OAS 3.91% topped its window and scored -1.00, which is
+    // historically absurd — 2020 peaked near 10%.
+    expect(applyAbsoluteGuard(-1, 3.91, MACRO_ABSOLUTE_GUARDS['credit_spread'])).toBeCloseTo(-BENIGN_MAX_MAGNITUDE, 6);
+  });
+
+  it('permits the full stress reading once the absolute level is genuinely severe', () => {
+    expect(applyAbsoluteGuard(-1, 8.5, MACRO_ABSOLUTE_GUARDS['credit_spread'])).toBeCloseTo(-1, 6);
+  });
+
+  it('scales between benign and severe rather than stepping', () => {
+    // Halfway from 5.0 to 8.0 permits halfway from 0.5 to 1.0.
+    expect(applyAbsoluteGuard(-1, 6.5, MACRO_ABSOLUTE_GUARDS['credit_spread'])).toBeCloseTo(-0.75, 6);
+  });
+
+  it('caps a maximal CALM reading when the absolute level is elevated', () => {
+    // The mirror failure, and the easier one to overlook: VIX 45 at the bottom of a 45-80 range
+    // scores +1.00 calm. Without this half the guard would license full size right after a crash.
+    const g = applyAbsoluteGuard(1, 45, MACRO_ABSOLUTE_GUARDS['vix']);
+    expect(g).toBeCloseTo(ELEVATED_MAX_CALM, 6);
+  });
+
+  it('leaves a genuinely calm reading alone', () => {
+    expect(applyAbsoluteGuard(1, 12, MACRO_ABSOLUTE_GUARDS['vix'])).toBeCloseTo(1, 6);
+  });
+
+  it('does not touch a series with no guard — the term spread keeps pure percentile', () => {
+    expect(MACRO_ABSOLUTE_GUARDS['term_spread']).toBeUndefined();
+    expect(applyAbsoluteGuard(-1, 0.19, MACRO_ABSOLUTE_GUARDS['term_spread'])).toBe(-1);
+  });
+
+  it('passes nulls through', () => {
+    expect(applyAbsoluteGuard(null, 3.91, MACRO_ABSOLUTE_GUARDS['credit_spread'])).toBeNull();
+    expect(applyAbsoluteGuard(-1, null, MACRO_ABSOLUTE_GUARDS['credit_spread'])).toBe(-1);
+  });
+
+  it('REPRODUCES the live stand-down and shows it no longer fires', () => {
+    // The exact 2026-12-17 reading: T10Y2Y 0.19 (near its low), HY OAS 3.91 (at its high),
+    // VIX 25.4 (high). Previously scored -0.93 -> size x0, halting all new positions.
+    const r = scoreMacroRegime({
+      termSpread: risingTo(0.19).reverse(),   // ends at the LOW of the window
+      creditSpread: risingTo(3.91),           // ends at the HIGH
+      vix: risingTo(25.4),                    // ends at the HIGH
+    });
+    expect(r.label).toBe('risk_off');          // still risk-off: the tape IS selling off
+    expect(r.sizeMultiplier).toBeGreaterThan(0); // but no longer a total stand-down
+    expect(r.score).toBeGreaterThan(-0.9);
+  });
+
+  it('still stands down when the absolute levels genuinely agree', () => {
+    // HY OAS 9% and VIX 50 is a real crisis, and the guard must not blunt it.
+    const r = scoreMacroRegime({
+      termSpread: risingTo(0.1).reverse(),
+      creditSpread: risingTo(9),
+      vix: risingTo(50),
+    });
+    expect(r.sizeMultiplier).toBe(0);
+  });
+
+  it('notes in the contribution when a percentile was overruled', () => {
+    const r = scoreMacroRegime({ creditSpread: risingTo(3.91), vix: risingTo(25.4) });
+    const credit = r.inputs.find((i) => i.name === 'credit_spread');
+    expect(credit?.note).toContain('capped to');
+    expect(credit?.note).toContain('absolute level');
   });
 });

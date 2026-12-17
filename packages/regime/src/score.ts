@@ -53,7 +53,12 @@ export const MIN_HISTORY = 60;
 export const RISK_ON_SCORE = 0.33;
 export const RISK_OFF_SCORE = -0.33;
 /** Beyond this, stand down entirely rather than merely size smaller. */
-export const STAND_DOWN_SCORE = -0.75;
+// Raised from -0.75 on 2026-12-17, together with the absolute-level guards in macro.ts. The two
+// compound deliberately: the guards stop a benign absolute level from producing a maximal stress
+// reading, and this makes the harshest response rarer still. Consequence worth stating plainly —
+// a macro-only stand-down is now hard to reach, and needs near-unanimous extremes across legs
+// whose absolute levels also agree. That is the intent, not an oversight.
+export const STAND_DOWN_SCORE = -0.9;
 
 export const MULTIPLIER_RISK_ON = 1.0;
 export const MULTIPLIER_NEUTRAL = 0.6;
