@@ -2091,6 +2091,20 @@ react to price alone. `execution` now runs `reversal-watch.ts` every 10 minutes 
 Limits: the keyword rules leave many headlines unclassified; intraday bars are IEX only; alerts reach
 only the logs until a webhook or Resend key is set on `execution`.
 
+### 2026-12-17 (cont'd) — MSFT short stop tightened from 10% to 5%
+
+The user delegated the call ("decide based on market behaviour today"). The rule was fixed before the
+open: tighten only if all three held. Checked 16:02-16:12 UTC, all three did:
+
+- MSFT's first hour closed at 437.01 and it traded at 438.84, above Wednesday's high of 426.30.
+- The latest reversal check (16:10 UTC) had MSFT at `alert`. It had flickered to `watch` at 15:30,
+  15:40 and 16:00, so this was the weakest of the three.
+- SPY was at 712.60, above Wednesday's close of 696.15.
+
+The broker order was replaced in place, so the short was never unprotected: buy 30, 5% trail, low-water
+mark kept at 428.05, stop 449.45 (was 470.86). Entry is 458.13. The default for new stops is still
+10% (`SHORT_STOP_TRAIL_PERCENT` unchanged), so a re-placed MSFT stop would go back to 10%. NVDA untouched.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
