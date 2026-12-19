@@ -1,4 +1,4 @@
-import { DUST_MARKET_VALUE_USD } from './tickers.js';
+import { DUST_MARKET_VALUE_USD, toIntentTicker } from './tickers.js';
 import type { MarketSnapshot } from '@trading-council/contracts';
 import { managePosition, STOCK_MANAGE_CONFIG } from '@trading-council/sizer';
 import { pool } from './db.js';
@@ -49,7 +49,8 @@ function parseHeldStocks(raw: unknown): HeldStock[] {
   if (!Array.isArray(arr)) return [];
   const out: HeldStock[] = [];
   for (const p of arr as Array<Record<string, unknown>>) {
-    const ticker = String(p['ticker'] ?? '');
+    // Alpaca reports crypto as "BTCUSD" (no slash); normalise first or it passes as a stock.
+    const ticker = toIntentTicker(String(p['ticker'] ?? ''));
     const qty = parseFloat(String(p['qty'] ?? '0'));
     const avgEntry = parseFloat(String(p['avg_entry_price'] ?? '0'));
     // A '/' marks a crypto pair. Long-only: managePosition does not model shorts, so a negative
