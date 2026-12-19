@@ -2105,6 +2105,18 @@ The broker order was replaced in place, so the short was never unprotected: buy 
 mark kept at 428.05, stop 449.45 (was 470.86). Entry is 458.13. The default for new stops is still
 10% (`SHORT_STOP_TRAIL_PERCENT` unchanged), so a re-placed MSFT stop would go back to 10%. NVDA untouched.
 
+### 2026-12-19 — Why no stock trades: the watchlist is almost all held
+
+Asked "why are there no trades". Crypto is trading (BTC buy 12-17 at 45,432, ETH buy 12-18 at
+1,529.90, both filled). Stocks are not, for a structural reason: the stock council runs once a
+weekday and may only pick from `WATCH_SYMBOLS` (AAPL, MSFT, NVDA, TSLA, SPY), and the gate's
+`no_open_position` rule refuses any ticker already held. Four of the five are held, so SPY is the
+only legal trade, and the allocator keeps choosing MSFT (gate-rejected 12-17, adversary-rejected
+12-18). Not changed yet: needs a decision on widening the universe.
+
+Fixed: `writeOutcomes` crashed every stock cycle with `column f.price does not exist`; `fills`
+names the columns `fill_price` and `filled_at`. Corrected query verified against production.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

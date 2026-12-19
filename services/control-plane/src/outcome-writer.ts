@@ -47,9 +47,10 @@ interface FillRow {
  * is the only channel the exit path has, and it is how `diagnose()` tells a stop-out from a
  * take-profit.
  */
+// `fills` names these fill_price and filled_at (migration 001); aliased to the shape below.
 async function loadFills(): Promise<Fill[]> {
   const r = await pool.query<FillRow>(
-    `SELECT f.ticker, f.side, f.qty::text, f.price::text, f.created_at,
+    `SELECT f.ticker, f.side, f.qty::text, f.fill_price::text AS price, f.filled_at AS created_at,
             ti.intent_id::text   AS intent_id,
             ti.decision_id::text AS decision_id,
             ti.strategy_id       AS strategy_id,
@@ -57,8 +58,8 @@ async function loadFills(): Promise<Fill[]> {
        FROM fills f
        LEFT JOIN orders        o  ON o.order_id  = f.order_id
        LEFT JOIN trade_intents ti ON ti.intent_id = o.intent_id
-      WHERE f.created_at > now() - ($1 || ' days')::interval
-      ORDER BY f.created_at ASC`,
+      WHERE f.filled_at > now() - ($1 || ' days')::interval
+      ORDER BY f.filled_at ASC`,
     [String(LOOKBACK_DAYS)],
   );
   return r.rows
