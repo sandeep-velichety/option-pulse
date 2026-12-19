@@ -32,6 +32,7 @@ import cron from 'node-cron';
 import { reportIfAlpacaAuth } from './alpaca-auth.js';
 import { pool } from './db.js';
 import { syncShortStops } from './short-stops.js';
+import { runScreen, todaysCandidates } from './screen-runner.js';
 import { watchReversals } from './reversal-watch.js';
 import { claimAndSubmit } from './claim-loop.js';
 import { writeSnapshot, writeCryptoSnapshot } from './snapshot-writer.js';
@@ -116,6 +117,14 @@ writeCryptoSnapshot().catch((err) => {
 // Protective stops for shorts: checked every minute, held by the broker in between.
 cron.schedule('* * * * *', () => { void syncShortStops(); });
 void syncShortStops();
+
+// Morning candidate screen, 06:30 ET weekdays: settled bars from the prior session, well before
+// the 09:30 council. On boot, run it only if today's picks are missing (a restart keeps them).
+cron.schedule('30 6 * * 1-5', () => { void runScreen(); }, { timezone: 'America/New_York' });
+void todaysCandidates().then((p) => {
+  const day = new Date().toLocaleDateString('en-US', { timeZone: 'America/New_York', weekday: 'short' });
+  if (p.length === 0 && !['Sat', 'Sun'].includes(day)) void runScreen();
+});
 
 // News and chart reversal check on HELD positions only. Alerts; never trades.
 cron.schedule('*/10 * * * *', () => { void watchReversals(); });

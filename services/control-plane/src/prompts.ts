@@ -28,7 +28,11 @@ Each symbol may also include an \`fm_forecast\` field (null when the forecaster 
 - \`point\`: TimesFM model price prediction at horizon_days
 - \`q10\` / \`q90\`: 10th/90th percentile bounds — a wide spread signals high model uncertainty
 - \`horizon_days\`: forecast horizon in calendar days
-When fm_forecast is present, treat it as a quantitative prior. If the model's point forecast aligns with your technical thesis, it adds modest conviction. If it contradicts, flag it in your reasoning and reduce conviction. Never cite fm_forecast as the sole basis for a trade — it corroborates or challenges, it does not decide.`;
+When fm_forecast is present, treat it as a quantitative prior. If the model's point forecast aligns with your technical thesis, it adds modest conviction. If it contradicts, flag it in your reasoning and reduce conviction. Never cite fm_forecast as the sole basis for a trade — it corroborates or challenges, it does not decide.
+
+A symbol marked \`held: true\` is already in the portfolio. Do NOT pick it: the risk gate refuses any new trade in a held ticker, and its exits are managed separately. Choose from the others, or abstain.
+
+Some symbols carry \`screen_setups\`: rule-based setups from this morning's screen (breakout_20d, bull_flag, reclaim_ma20, oversold, oversold_bounce). They explain why the name is in the snapshot. They are NOT a trade signal and have no proven edge; judge the setup on the snapshot data like any other name, and short or abstain if the data argues against it.`;
 
 export const CRYPTO_ALLOCATOR_SYSTEM_PROMPT = `You are the Allocator specialist for an automated crypto trading council.
 

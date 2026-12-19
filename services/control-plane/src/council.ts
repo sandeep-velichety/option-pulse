@@ -148,6 +148,7 @@ export async function runCouncil(
     assetClass,
     recentLessons,
     expertSignalsBlock,
+    portfolio.openPositionTickers ?? [],
   );
   agentRunRecords.push(allocatorRun);
   clog(assetClass, sessionRunId.slice(0, 8), 'allocator', {

@@ -2117,6 +2117,27 @@ only legal trade, and the allocator keeps choosing MSFT (gate-rejected 12-17, ad
 Fixed: `writeOutcomes` crashed every stock cycle with `column f.price does not exist`; `fills`
 names the columns `fill_price` and `filled_at`. Corrected query verified against production.
 
+### 2026-12-19 (cont'd) — Day-trader screen picks the stock candidates
+
+Follows from the previous entry: the council could only choose from five names, four of them held.
+`execution` now screens a universe every weekday at 06:30 ET and feeds the picks to the council.
+
+- **Universe:** about 100 liquid large caps, roughly the S&P 100 (`packages/screen/src/universe.ts`);
+  `SCREEN_UNIVERSE` overrides it. Daily bars are cached incrementally, about 150 requests a minute.
+- **Screen:** the five day-trader setups on settled daily closes, after the existing price >= $5 and
+  $5m/day liquidity filters. Held and watchlist names are excluded; the top 10 by number of setups
+  fired are kept (`SCREEN_MAX_CANDIDATES`, `SCREEN_ENABLED=false` turns it off).
+- **Snapshot:** now watchlist + held stocks + today's picks. Picks carry `screen_setups` (optional
+  contract field). Held stocks are always included, so exit checks keep a price for them.
+- **Allocator:** held names are marked `held: true` and it is told not to pick them; the gate already
+  refused them, which wasted the whole daily cycle. Setups are described as a reason to look, not a
+  signal. Sizing, the gate and the 10% NAV cap are unchanged.
+- Picks are stored in `screen_candidates` (migration 013) so they survive a restart and can be scored.
+  Without the table it still works until the next restart.
+
+Limits: the setups have no measured edge; still one stock decision per weekday; the universe list
+is maintained by hand.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
@@ -2143,7 +2164,7 @@ Database: Supabase Pro, Supavisor session-mode pooling.
 | Crypto exits & cost-averaging | **Code done, dry-run** — `CRYPTO_EXIT_DRY_RUN` / `CRYPTO_AVERAGING_DRY_RUN` default `true`; nothing exits until deliberately flipped |
 | Expert-signal feed (manual paste) | **Built and pushed, unproven** — 26 tests against a stubbed model, never run against a live one; migration 003 not applied |
 | Morning brief (`packages/brief` + migration 006) | **Logic + schema complete, tested (31 tests), unwired** — no 08:00 cron, no narrative call, no `/brief` route. Alpaca's own news API closes the stock-news gap on existing credentials |
-| Screening (`packages/screen`) | **Wired for held-position reversal checks (2026-12-17); still unwired as a candidate finder** — five day-trader setups as pure functions over closes. Candidate generators, not believed edges; needs the daily-bars split before it can run over a real universe |
+| Screening (`packages/screen`) | **Wired: picks the stock candidates each morning (2026-12-19) and checks held positions for reversals** — five day-trader setups as pure functions over closes. Candidate generators, not believed edges; needs the daily-bars split before it can run over a real universe |
 | Reversal watch (held positions) | **Wired, alert-only** — every 10 min in `execution`, chart setups plus news. Unproven; needs migration 012 to store warnings |
 | Regime scoring (`packages/regime`) | **Code complete, tested (44 tests), UNVALIDATED and unwired** — `macro-regime-v1` (bonds/credit/VIX) and `geopolitical-regime-v1` (Fed GPR index). Emit size multipliers, not trades. No backtest harness yet, so no evidence either way |
 | Stock risk strategy (+30% / -20% + averaging escape) | **Wired and deployed, DRY RUN** — `runStockExits` runs at the start of every stock cycle; managed exits route through Alpaca's close-position endpoint so bracket legs are cancelled. Set `STOCK_EXIT_DRY_RUN=false` to arm |

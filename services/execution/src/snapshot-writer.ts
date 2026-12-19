@@ -6,6 +6,7 @@ import { alpaca } from './alpaca.js';
 import { reportIfAlpacaAuth } from './alpaca-auth.js';
 import { pool } from './db.js';
 import { loadBars, syncSymbolBars, KEEP_BARS } from './bars-cache.js';
+import { todaysCandidates } from './screen-runner.js';
 import {
   ma,
   atr14,
@@ -292,10 +293,19 @@ export async function pruneOldSnapshots(): Promise<void> {
 export async function writeSnapshot(): Promise<void> {
   const watchRaw = process.env['WATCH_SYMBOLS'];
   if (!watchRaw) throw new Error('[execution] WATCH_SYMBOLS is required');
-  const symbols = watchRaw
+  const watched = watchRaw
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+
+  // Watchlist + held stocks + today's screen picks. Held names stay in so exit management always
+  // has their price, even after they drop off the screen or were never on the watchlist.
+  const held = await alpaca.trading.positions.getAllOpenPositions()
+    .then((ps) => ps.filter((p) => String(p.assetClass) !== 'crypto').map((p) => p.symbol))
+    .catch((err) => { console.warn('[execution] snapshot: positions unavailable', err instanceof Error ? err.message : err); return [] as string[]; });
+  const picks = await todaysCandidates();
+  const setupsBySymbol = new Map(picks.map((p) => [p.symbol, p.setups]));
+  const symbols = [...new Set([...watched, ...held, ...picks.map((p) => p.symbol)])];
 
   const clockResp = await alpaca.trading.clock.legacyClock();
   const session = clockResp.isOpen ? 'open' : 'closed';
@@ -355,6 +365,7 @@ export async function writeSnapshot(): Promise<void> {
         shortable: asset.shortable,
         halted: asset.status !== 'active',
         fm_forecast: fmForecast ?? null,
+        ...(setupsBySymbol.has(symbol) ? { screen_setups: setupsBySymbol.get(symbol) } : {}),
       };
     } catch (err) {
       console.error(`[execution] snapshot error for ${symbol}`, err);

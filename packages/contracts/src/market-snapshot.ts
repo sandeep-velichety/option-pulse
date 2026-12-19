@@ -48,6 +48,9 @@ const SymbolSnapshot = z.object({
   // Populated by services/forecaster (TimesFM sidecar) when running.
   // Null when the forecaster is not available; specialists must handle both cases.
   fm_forecast: FmForecast.nullable().optional(),
+  // Day-trader setups that put this name on today's candidate list (execution's morning screen).
+  // Absent for watchlist and held names that did not come from the screen.
+  screen_setups: z.array(z.string()).optional(),
 });
 
 export const MarketSnapshot = z.object({

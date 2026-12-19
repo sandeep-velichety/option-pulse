@@ -25,7 +25,7 @@ function sha256(s: string): string {
 import { regimeForPrompt } from './prompt-view.js';
 import { EXPERT_SIGNALS_GUIDANCE } from './signals.js';
 
-function snapshotForPrompt(snapshot: MarketSnapshot): Record<string, unknown> {
+function snapshotForPrompt(snapshot: MarketSnapshot, held: ReadonlySet<string> = new Set()): Record<string, unknown> {
   return {
     as_of: snapshot.as_of,
     session: snapshot.session,
@@ -48,6 +48,9 @@ function snapshotForPrompt(snapshot: MarketSnapshot): Record<string, unknown> {
           shortable: sym.shortable,
           halted: sym.halted,
           fm_forecast: sym.fm_forecast ?? null,
+          ...(sym.screen_setups ? { screen_setups: sym.screen_setups } : {}),
+          // Held names are managed by the exit rules and the gate refuses new trades in them.
+          ...(held.has(ticker) || held.has(ticker.replace('/', '')) ? { held: true } : {}),
         },
       ])
     ),
@@ -83,10 +86,12 @@ export async function callAllocator(
   recentLessons: Lesson[] = [],
   /** Pre-formatted "Expert Signals" block (see signals.ts), or '' when there are none. */
   expertSignalsBlock = '',
+  /** Tickers already held; shown as held=true so the allocator does not waste the cycle on them. */
+  heldTickers: ReadonlyArray<string> = [],
 ): Promise<AllocatorCallResult> {
   const baseSystemPrompt = assetClass === 'crypto' ? CRYPTO_ALLOCATOR_SYSTEM_PROMPT : ALLOCATOR_SYSTEM_PROMPT;
   const systemPrompt = expertSignalsBlock ? baseSystemPrompt + EXPERT_SIGNALS_GUIDANCE : baseSystemPrompt;
-  const promptData = snapshotForPrompt(snapshot);
+  const promptData = snapshotForPrompt(snapshot, new Set(heldTickers));
 
   let userMessage = '';
   if (recentLessons.length > 0) {
