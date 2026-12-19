@@ -189,7 +189,10 @@ app.get('/', async (_req, res) => {
   try {
     const [navR, intentsR, ordersR, posR] = await Promise.all([
       pool.query('SELECT nav_usd, peak_nav_usd, drawdown_fraction, daily_pnl_usd, halt_level, as_of FROM nav_history ORDER BY as_of DESC LIMIT 1'),
-      pool.query(`SELECT ti.ticker, ti.side, ti.notional_usd, ti.status, ti.bet_class, ti.created_at,
+      pool.query(`SELECT ti.ticker, ti.side, ti.notional_usd, ti.bet_class, ti.created_at,
+                         -- The intent stays 'submitted' once sent; the broker's order status is the real one.
+                         COALESCE((SELECT o.alpaca_status FROM orders o WHERE o.intent_id = ti.intent_id
+                                    ORDER BY o.created_at DESC LIMIT 1), ti.status) AS status,
                          d.verdict AS verdict_enum, d.verdict_reason
                   FROM trade_intents ti LEFT JOIN decisions d ON d.decision_id = ti.decision_id
                   ORDER BY ti.created_at DESC LIMIT 10`),
@@ -228,7 +231,7 @@ app.get('/', async (_req, res) => {
     const positions = pos ? (typeof pos.positions === 'string' ? JSON.parse(pos.positions) : (pos.positions ?? [])) : [];
 
     const statusBadge = (s: string) => {
-      const colors: Record<string, string> = { submitted: '#3b82f6', filled: '#22c55e', failed: '#ef4444', rejected: '#6b7280', pending: '#f59e0b', claimed: '#a78bfa' };
+      const colors: Record<string, string> = { submitted: '#3b82f6', filled: '#22c55e', partially_filled: '#22c55e', new: '#3b82f6', pending_new: '#3b82f6', canceled: '#6b7280', expired: '#6b7280', replaced: '#6b7280', failed: '#ef4444', rejected: '#6b7280', pending: '#f59e0b', claimed: '#a78bfa' };
       return `<span style="background:${colors[s] ?? '#6b7280'};color:#fff;padding:2px 8px;border-radius:4px;font-size:12px">${s}</span>`;
     };
 

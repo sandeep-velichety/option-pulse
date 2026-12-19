@@ -102,11 +102,9 @@ the bracket usually closes them before the +30% or −20% rules come into play.
 
 1. **Alerts reach only the logs.** Neither `ALERT_WEBHOOK_URL` nor `RESEND_API_KEY` is set, so stop
    fills and reversal alerts are not sent anywhere you'd see them.
-2. **Stop fills are not scored.** Broker stop fills (MSFT, NVDA on 12-18) have no trade record in
-   the database, so the outcome scorer can't see them. Fixing this needs a schema change.
-3. **Order status is never finalised.** Orders stay `pending_new` and trades stay `submitted` after
-   filling. A time limit keeps this from blocking new trades, but the dashboard status is misleading.
-4. **Migration 013 not applied**: screen picks are lost if execution restarts before the council runs.
-5. **signal-inbox** is crash-looping and unused. Suspend it, or finish the Discord pipeline.
-6. **Unproven rules.** No setup, regime or AI rule here has a measured edge yet. Scoring starts
+2. **Fixed in code, needs `apply_013_014.sql`:** fills from broker stops and bracket legs are now
+   recorded and scored, and order status follows the broker. Until the SQL runs, both only warn.
+   Screen picks are also lost on a restart until then.
+3. **signal-inbox** is crash-looping and unused. Suspend it, or finish the Discord pipeline.
+4. **Unproven rules.** No setup, regime or AI rule here has a measured edge yet. Scoring starts
    once trades close (`decision_reviews`, `signal_outcomes` are still empty).

@@ -2180,6 +2180,27 @@ Why the bugs: features were built and unit-tested in isolation but never run end
 the real database and broker before shipping; several failed only in production (wrong column
 names, unapplied migrations, ticker formats differing between Alpaca and our tables).
 
+### 2026-12-19 (cont'd) — Record every fill, keep order status current (migration 014)
+
+Fixes known gaps 2 and 3 from the audit, and a larger one found while fixing them: fills of orders
+the council did not place were dropped. That covered short stops and also **every broker-side
+bracket leg**, so no bracket stop-out or target hit on a council stock trade was ever recorded or
+scored.
+
+- Migration 014 makes `orders.intent_id` and `client_order_id` nullable and lets exec_role update
+  `alpaca_status`. Council orders keep their foreign keys.
+- `fill-writer` creates an `orders` row (no intent) for any untracked fill, stores the fill, and
+  then refreshes positions and NAV as for council fills. Short-stop fills previously left positions
+  stale until the 16:35 reconcile.
+- Every trade-update event now sets the order's broker status (filled, partially_filled, canceled,
+  ...). Intent status is unchanged on purpose: several exit and averaging queries read 'submitted'
+  as "sent and filled". The dashboard shows the order status instead.
+- Both degrade to a one-time warning until 014 is applied. `apply_013_014.sql` applies both.
+
+Still yours: set `ALERT_WEBHOOK_URL` on execution (alerts reach only logs); suspend signal-inbox
+(the CLI cannot suspend services or set env vars). The MSFT/NVDA stop fills of 12-18 are not
+backfilled; their entries predate the database reset, so they could not be paired anyway.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

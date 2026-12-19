@@ -69,7 +69,60 @@ async function recordExitPostMortem(
   }
 }
 
+/** Broker order status per trade-update event. Events not listed leave the status unchanged. */
+const STATUS_BY_EVENT: Record<string, string> = {
+  new: 'new', fill: 'filled', partial_fill: 'partially_filled', canceled: 'canceled',
+  expired: 'expired', rejected: 'rejected', replaced: 'replaced', done_for_day: 'done_for_day',
+};
+let statusUpdateWarned = false;
+
+/**
+ * Keep `orders.alpaca_status` current. Without this every order showed `pending_new` forever.
+ * Needs migration 014 (UPDATE on orders.alpaca_status); without it this warns once and moves on.
+ */
+async function updateOrderStatus(update: TradeUpdate): Promise<void> {
+  const status = STATUS_BY_EVENT[String(update.event)];
+  const alpacaOrderId = String(update.order['id'] ?? '');
+  if (!status || !alpacaOrderId) return;
+  try {
+    await pool.query(`UPDATE orders SET alpaca_status = $1 WHERE alpaca_order_id = $2`, [status, alpacaOrderId]);
+  } catch (err) {
+    if (!statusUpdateWarned) {
+      statusUpdateWarned = true;
+      console.warn(`[execution] order status not updated (migration 014 applied?): ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
+
+/**
+ * Create an `orders` row for an order the council did not place: a short stop, a broker-side
+ * bracket leg (stop or target), or a manual order. Without it the fill could not be stored, so
+ * every bracket exit and stop fill was invisible to outcome scoring. Needs migration 014 (nullable
+ * intent_id); returns null without it.
+ */
+async function orderRowForUntracked(update: TradeUpdate, clientOrderId: string): Promise<string | null> {
+  const o = update.order;
+  const alpacaOrderId = String(o['id'] ?? '');
+  if (!alpacaOrderId) return null;
+  try {
+    await pool.query(
+      `INSERT INTO orders (intent_id, client_order_id, alpaca_order_id, ticker, side, qty, order_type, alpaca_status, raw_response)
+       VALUES (NULL, NULL, $1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (alpaca_order_id) DO NOTHING`,
+      [alpacaOrderId, String(o['symbol'] ?? ''), String(o['side'] ?? ''), Number(o['qty'] ?? 0),
+        String(o['type'] ?? o['orderType'] ?? 'unknown'), STATUS_BY_EVENT[String(update.event)] ?? 'unknown',
+        JSON.stringify({ client_order_id: clientOrderId, source: 'untracked', order: o })],
+    );
+    const r = await pool.query<{ order_id: string }>(`SELECT order_id FROM orders WHERE alpaca_order_id = $1`, [alpacaOrderId]);
+    return r.rows[0]?.order_id ?? null;
+  } catch (err) {
+    console.warn(`[execution] untracked fill not recorded (migration 014 applied?): ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
 export async function handleFill(update: TradeUpdate): Promise<void> {
+  await updateOrderStatus(update);
   if (update.event !== 'fill' && update.event !== 'partial_fill') {
     return;
   }
@@ -85,21 +138,17 @@ export async function handleFill(update: TradeUpdate): Promise<void> {
     [clientOrderId],
   );
 
-  if (orderResult.rows.length === 0) {
+  let orderId: string | null = orderResult.rows[0]?.order_id ?? null;
+  if (!orderId) {
+    const what = `${update.event}: ${String(update.order['side'] ?? '')} ${update.qty ?? '?'} ${String(update.order['symbol'] ?? '')} at ${update.price ?? '?'}`;
     if (clientOrderId.startsWith(SHORT_STOP_PREFIX)) {
-      // Placed by short-stops, so it has no trade intent. Positions refresh at the EOD reconcile.
-      const msg = `${update.event}: bought ${update.qty ?? '?'} ${String(update.order['symbol'] ?? '')} at ${update.price ?? '?'}`;
-      console.warn(`[execution] short stop triggered, ${msg}`);
-      await sendAlert('Short stop triggered', msg).catch(() => {});
-      return;
+      console.warn(`[execution] short stop triggered, ${what}`);
+      await sendAlert('Short stop triggered', what).catch(() => {});
+    } else {
+      console.log(`[execution] fill-writer: broker-side or manual order filled (${what})`);
     }
-    console.warn(
-      `[execution] fill-writer: order not found for client_order_id=${clientOrderId}, ignoring (non-council order)`,
-    );
-    return;
+    orderId = await orderRowForUntracked(update, clientOrderId);
   }
-
-  const orderId = orderResult.rows[0]!.order_id;
   const alpacaOrderId: string =
     (update.order['id'] as string | undefined) ?? '';
   const ticker: string =
@@ -123,21 +172,23 @@ export async function handleFill(update: TradeUpdate): Promise<void> {
       ? update.timestamp
       : new Date();
 
-  await pool.query(
-    `INSERT INTO fills
-       (order_id, alpaca_order_id, ticker, side, qty, fill_price, filled_at, raw_event)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [
-      orderId,
-      alpacaOrderId,
-      ticker,
-      side,
-      fillQty,
-      fillPrice,
-      filledAt,
-      JSON.stringify(update),
-    ],
-  );
+  if (orderId) {
+    await pool.query(
+      `INSERT INTO fills
+         (order_id, alpaca_order_id, ticker, side, qty, fill_price, filled_at, raw_event)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        orderId,
+        alpacaOrderId,
+        ticker,
+        side,
+        fillQty,
+        fillPrice,
+        filledAt,
+        JSON.stringify(update),
+      ],
+    );
+  }
 
   // Fetch authoritative positions and account after fill
   const [positions, account] = await Promise.all([
@@ -217,7 +268,7 @@ export async function handleFill(update: TradeUpdate): Promise<void> {
 
   // Post-mortem: only for exit sells that we issued (control-plane tags them with
   // bracket.exit_reason). Entry fills and broker-side bracket children are not post-mortems.
-  if (update.event === 'fill' && side === 'sell') {
+  if (update.event === 'fill' && side === 'sell' && orderId) {
     const orderQty = parseFloat(
       String(update.order['filledQty'] ?? update.order['filled_qty'] ?? ''),
     );
