@@ -2160,6 +2160,26 @@ Both shorts were closed by their broker stops on Fri 12-18: MSFT at 449.54 (10:5
 about +$258 against the 458.13 entry) and NVDA at 139.08 (12:05 ET, the 10% trail; about -$172
 against 135.78). The MSFT over-cap question is moot. Held now: AAPL, TSLA, and small BTC and ETH.
 
+### 2026-12-19 (cont'd) — Production audit of every feature, and docs/HOW_IT_WORKS.md
+
+Asked why there are so many bugs. Checked every service's logs since 12-16 and every feature's
+table in production. Working: snapshots (stock and crypto, current), daily bars (103 symbols),
+news, briefs with narrative and macro regime, decision journalling, short stops, reversal watch
+(migration 012 applied; an earlier note here that it was not was wrong), the screen.
+
+Found and fixed: stock exits treated "BTCUSD" as a stock (positions store crypto without a slash).
+
+Found, not fixed (listed in HOW_IT_WORKS.md section 7): alerts go only to logs; broker stop fills
+have no trade record so outcomes cannot score them (needs schema change); order status never
+finalised (mitigated by intent expiry); migration 013 unapplied; signal-inbox crash-looping;
+20 crypto sell intents failed on 12-16 for coins already sold (not recurring since positions refresh
+on fills). Also noted: council stock brackets (~2 ATR target) normally close a trade before the
++30%/-20% rules apply.
+
+Why the bugs: features were built and unit-tested in isolation but never run end to end against
+the real database and broker before shipping; several failed only in production (wrong column
+names, unapplied migrations, ticker formats differing between Alpaca and our tables).
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
