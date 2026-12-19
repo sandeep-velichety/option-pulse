@@ -2197,6 +2197,10 @@ scored.
   as "sent and filled". The dashboard shows the order status instead.
 - Both degrade to a one-time warning until 014 is applied. `apply_013_014.sql` applies both.
 
+**Update:** migrations 013 and 014 applied by the user and verified as exec_user (columns nullable,
+status update allowed, test inserts into `orders` and `screen_candidates` succeed and were rolled
+back). The four existing orders were corrected from Alpaca: pending_new -> filled.
+
 Still yours: set `ALERT_WEBHOOK_URL` on execution (alerts reach only logs); suspend signal-inbox
 (the CLI cannot suspend services or set env vars). The MSFT/NVDA stop fills of 12-18 are not
 backfilled; their entries predate the database reset, so they could not be paired anyway.
