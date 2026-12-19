@@ -2156,6 +2156,10 @@ Asked to run the council every hour instead of once. Three things had to change,
 
 Cost: about 7 x $0.05 a day, inside the $4 cap shared with crypto.
 
+Both shorts were closed by their broker stops on Fri 12-18: MSFT at 449.54 (10:56 ET, the 5% trail;
+about +$258 against the 458.13 entry) and NVDA at 139.08 (12:05 ET, the 10% trail; about -$172
+against 135.78). The MSFT over-cap question is moot. Held now: AAPL, TSLA, and small BTC and ETH.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*
