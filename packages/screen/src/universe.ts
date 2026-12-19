@@ -19,11 +19,14 @@ export interface PickedCandidate { symbol: string; setups: string[]; trigger: Re
 
 /**
  * Collapse per-setup hits into one entry per symbol and keep the top `max`. Names firing more
- * setups rank first; ties break alphabetically so the pick is reproducible. `exclude` drops names
- * that cannot be traded anyway (held) or are already watched.
+ * setups rank first, then the more liquid (`advUsd`, daily dollar volume), then by name so the pick
+ * is reproducible. Without the liquidity step most names tie on one setup and the list fills
+ * alphabetically, which is how the first production run picked only A-C tickers. `exclude` drops
+ * names that cannot be traded anyway (held) or are already watched.
  */
 export function pickCandidates(
   hits: ReadonlyArray<Candidate>, exclude: ReadonlySet<string>, max: number,
+  advUsd: ReadonlyMap<string, number> = new Map(),
 ): PickedCandidate[] {
   const by = new Map<string, PickedCandidate>();
   for (const h of hits) {
@@ -34,6 +37,8 @@ export function pickCandidates(
     by.set(h.symbol, e);
   }
   return [...by.values()]
-    .sort((a, b) => b.setups.length - a.setups.length || a.symbol.localeCompare(b.symbol))
+    .sort((a, b) => b.setups.length - a.setups.length
+      || (advUsd.get(b.symbol) ?? 0) - (advUsd.get(a.symbol) ?? 0)
+      || a.symbol.localeCompare(b.symbol))
     .slice(0, Math.max(0, max));
 }

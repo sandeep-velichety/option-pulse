@@ -74,7 +74,8 @@ export async function runScreen(): Promise<void> {
     }
 
     const hits = screenUniverse(entries);
-    const picks = pickCandidates(hits, new Set([...held, ...watched]), maxCandidates());
+    const picks = pickCandidates(hits, new Set([...held, ...watched]), maxCandidates(),
+      new Map(entries.map((e) => [e.symbol, e.advUsd])));
     current = { date: today, picks };
     console.log(
       `[screen] ${today}: ${names.length} names, ${synced} refreshed, ${entries.length} with bars, ` +

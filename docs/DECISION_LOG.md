@@ -2135,6 +2135,9 @@ Follows from the previous entry: the council could only choose from five names, 
 - Picks are stored in `screen_candidates` (migration 013) so they survive a restart and can be scored.
   Without the table it still works until the next restart.
 
+First production run (Sat 12-19): 102 names, 36 setup hits, all ten picks A-C because ties broke
+alphabetically. Ties now break by 20-day dollar volume.
+
 Limits: the setups have no measured edge; still one stock decision per weekday; the universe list
 is maintained by hand.
 

@@ -11,6 +11,10 @@ describe('pickCandidates', () => {
     expect(out[0]!.setups).toEqual(['breakout_20d', 'reclaim_ma20']);
     expect(out[0]!.trigger['reclaim_ma20']).toEqual({ last: 1 });
   });
+  it('breaks ties by liquidity, not by name', () => {
+    const out = pickCandidates([h('AAA', 'oversold'), h('ZZZ', 'oversold')], new Set(), 1, new Map([['AAA', 1e6], ['ZZZ', 9e9]]));
+    expect(out.map((c) => c.symbol)).toEqual(['ZZZ']);
+  });
   it('drops excluded names', () => {
     expect(pickCandidates([h('MSFT', 'oversold'), h('AMD', 'oversold')], new Set(['MSFT']), 5).map((c) => c.symbol)).toEqual(['AMD']);
   });
