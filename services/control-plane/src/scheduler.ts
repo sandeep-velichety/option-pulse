@@ -17,6 +17,26 @@ import type { MarketSnapshot } from '@trading-council/contracts';
 
 const SNAPSHOT_STALENESS_MS = 30 * 60 * 1000; // 30 minutes
 const DAILY_SPEND_CAP_USD = parseFloat(process.env['DAILY_SPEND_CAP_USD'] ?? '2.00');
+
+/**
+ * New stock positions allowed per ET day. The council runs hourly, and nothing else limits how many
+ * 10%-of-NAV positions a day can open. Managed exits and adds (bracket.exit_reason set) don't count.
+ */
+const STOCK_MAX_ENTRIES_PER_DAY = (() => {
+  const n = Number(process.env['STOCK_MAX_ENTRIES_PER_DAY'] ?? 2);
+  return Number.isInteger(n) && n >= 0 ? n : 2;
+})();
+
+async function stockEntriesToday(): Promise<number> {
+  const r = await pool.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM trade_intents
+      WHERE ticker NOT LIKE '%/%'
+        AND bracket->>'exit_reason' IS NULL
+        AND status NOT IN ('rejected', 'failed')
+        AND created_at > (date_trunc('day', now() AT TIME ZONE 'America/New_York') AT TIME ZONE 'America/New_York')`,
+  );
+  return r.rows[0]?.n ?? 0;
+}
 const INITIAL_NAV = parseFloat(process.env['INITIAL_NAV'] ?? '100000');
 
 function isInTradingWindow(): boolean {
@@ -35,7 +55,8 @@ function isInTradingWindow(): boolean {
 
   const isWeekday = !['Saturday', 'Sunday'].includes(weekday);
   const totalMinutes = hour * 60 + minute;
-  return isWeekday && totalMinutes >= 9 * 60 + 30 && totalMinutes <= 10 * 60 + 30;
+  // Regular session, stopping 10 minutes before the close so a new entry is not placed into it.
+  return isWeekday && totalMinutes >= 9 * 60 + 30 && totalMinutes <= 15 * 60 + 50;
 }
 
 type StockSnapshotLoad =
@@ -204,7 +225,7 @@ export async function runCycle(): Promise<void> {
   clog('stock', cycleId, 'start', {
     utc: new Date().toISOString(),
     et: easternNow(),
-    window: 'Mon-Fri 09:30-10:30 ET',
+    window: 'Mon-Fri 09:30-15:50 ET',
     in_window: inWindow,
     force,
     classifier_backend: process.env['USE_JEV'] === 'true' ? 'jev' : 'llm',
@@ -282,6 +303,14 @@ export async function runCycle(): Promise<void> {
     // every settled trade at the moment a new decision is made.
     stage = 'outcomes';
     await writeOutcomes(cycleId);
+
+    // Exits and scoring above run every hour regardless; only NEW entries are rationed.
+    stage = 'entry_limit';
+    const entries = await stockEntriesToday();
+    if (entries >= STOCK_MAX_ENTRIES_PER_DAY) {
+      clog('stock', cycleId, 'skip', { reason: 'daily_entry_limit', entries_today: entries, limit: STOCK_MAX_ENTRIES_PER_DAY });
+      return;
+    }
 
     stage = 'load_portfolio';
     const portfolio = await loadPortfolioState();

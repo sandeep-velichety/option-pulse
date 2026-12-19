@@ -11,14 +11,15 @@
 #   execution:     ALPACA_KEY/SECRET + EXEC_DATABASE_URL (exec_user). Never ANTHROPIC_*.
 
 services:
-  # Daily council run. 14:30 UTC = 9:30 ET (EST) / 10:30 ET (EDT); both are inside
-  # the isInTradingWindow() check (9:30–10:30 ET) in scheduler.ts.
+  # Hourly council run at :45. Render cron is UTC only, so 13:45-20:45 UTC covers 09:45-15:45 ET in
+  # both EST and EDT; the slot that falls outside 09:30-15:50 ET (08:45 EST / 16:45 EDT) is skipped
+  # by isInTradingWindow() in scheduler.ts. New entries are capped by STOCK_MAX_ENTRIES_PER_DAY.
   - type: cron
     name: control-plane
     runtime: docker
     dockerfilePath: ./Dockerfile.control-plane
     dockerContext: .
-    schedule: "30 14 * * 1-5"
+    schedule: "45 13-20 * * 1-5"
     region: virginia # match your Supabase region (us-east-1)
     plan: starter
     envVars:

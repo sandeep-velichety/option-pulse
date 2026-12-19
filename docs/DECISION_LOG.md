@@ -2141,6 +2141,21 @@ alphabetically. Ties now break by 20-day dollar volume.
 Limits: the setups have no measured edge; still one stock decision per weekday; the universe list
 is maintained by hand.
 
+### 2026-12-19 (cont'd) — Stock council runs hourly, on live prices
+
+Asked to run the council every hour instead of once. Three things had to change, not one:
+
+- **Live prices.** Snapshots took `last` from the daily-bar cache, refreshed after the close, so all
+  day the council saw yesterday's close. An hourly council would have re-decided identical numbers.
+  The snapshot writer now fetches one IEX snapshot for all symbols while the market is open:
+  `last` is the latest trade, `prev_close` the last settled close. Technicals are still daily.
+- **Schedule.** `control-plane` cron `45 13-20 * * 1-5` UTC (09:45-15:45 ET in both EST and EDT);
+  the trading window is now 09:30-15:50 ET. Stock exits and outcome scoring run every hour too.
+- **Entry limit.** Nothing capped how many 10%-of-NAV positions a day could open. New stock entries
+  are limited to `STOCK_MAX_ENTRIES_PER_DAY` (default 2); exits and adds don't count.
+
+Cost: about 7 x $0.05 a day, inside the $4 cap shared with crypto.
+
 ## 6. Current status / what's next
 
 *Status table last reconciled against §5 on 2026-11-27.*

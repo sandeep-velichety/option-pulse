@@ -310,6 +310,25 @@ export async function writeSnapshot(): Promise<void> {
   const clockResp = await alpaca.trading.clock.legacyClock();
   const session = clockResp.isOpen ? 'open' : 'closed';
 
+  // LIVE prices while the market is open. The daily-bar cache is refreshed after the close, so
+  // without this `last` is yesterday's close all day and an hourly council would see identical
+  // numbers every run. One request for every symbol; IEX is the free feed.
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+  const live = new Map<string, number>();
+  if (clockResp.isOpen) {
+    try {
+      const snaps = await alpaca.marketData.stocks.stockSnapshots({
+        symbols: symbols.join(','), feed: 'iex' as never,
+      });
+      for (const [sym, sn] of Object.entries(snaps)) {
+        const p = Number(sn.latestTrade?.p);
+        if (p > 0) live.set(sym, p);
+      }
+    } catch (err) {
+      console.warn(`[execution] live prices unavailable, using last close: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   const { vix, vix_as_of, vix_stale_days } = await fetchVix();
   const macroCtx = await fetchMacroContext(false);
 
@@ -339,8 +358,14 @@ export async function writeSnapshot(): Promise<void> {
       const closes = bars.map((b) => b.c);
       const volumes = bars.map((b) => b.v);
 
-      const last = closes[closes.length - 1] ?? 0;
-      const prevClose = closes[closes.length - 2] ?? last;
+      // prev_close is the last SETTLED session; a provisional bar for today (from a mid-day sync)
+      // is not a close. last is the live price when there is one.
+      const settled = bars.filter((b) => b.t.slice(0, 10) < today).map((b) => b.c);
+      const livePrice = live.get(symbol);
+      const last = livePrice ?? closes[closes.length - 1] ?? 0;
+      const prevClose = livePrice !== undefined
+        ? (settled[settled.length - 1] ?? last)
+        : (closes[closes.length - 2] ?? last);
       if (!(last > 0)) throw new Error(`non-positive last price for ${symbol}`); // never write a zero price
 
       const asset = await alpaca.trading.assets.getV2AssetsSymbolOrAssetId({
@@ -405,7 +430,8 @@ export async function writeSnapshot(): Promise<void> {
   );
 
   console.log(
-    `[execution] snapshot written: ${symbols.length - missing.length}/${symbols.length} symbols, session=${session}`,
+    `[execution] snapshot written: ${symbols.length - missing.length}/${symbols.length} symbols, ` +
+      `${live.size} live price(s), session=${session}`,
   );
 
   await pruneOldSnapshots();
